@@ -46,6 +46,7 @@ public class RoonBindingConstants {
     public static final String CHANNEL_TITLE = "title";
     public static final String CHANNEL_ARTIST = "artist";
     public static final String CHANNEL_ALBUM = "album";
+    public static final String CHANNEL_ALBUM_ART = "albumArt";
     public static final String CHANNEL_DURATION = "duration";
     public static final String CHANNEL_POSITION = "position";
     public static final String CHANNEL_SHUFFLE = "shuffle";

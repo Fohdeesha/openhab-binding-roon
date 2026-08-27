@@ -13,6 +13,7 @@
 package org.openhab.binding.roon.internal.handler;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
@@ -30,12 +31,15 @@ import org.junit.jupiter.api.Test;
 import org.openhab.binding.roon.internal.RoonBindingConstants;
 import org.openhab.binding.roon.internal.api.FakeRoonSession;
 import org.openhab.binding.roon.internal.api.RoonTransport;
+import org.openhab.binding.roon.internal.protocol.moo.MooMessage;
+import org.openhab.binding.roon.internal.protocol.rpc.RpcTestSupport;
 import org.openhab.core.config.core.Configuration;
 import org.openhab.core.library.types.DecimalType;
 import org.openhab.core.library.types.NextPreviousType;
 import org.openhab.core.library.types.OnOffType;
 import org.openhab.core.library.types.PlayPauseType;
 import org.openhab.core.library.types.QuantityType;
+import org.openhab.core.library.types.RawType;
 import org.openhab.core.library.types.RewindFastforwardType;
 import org.openhab.core.library.types.StringType;
 import org.openhab.core.library.unit.Units;
@@ -384,6 +388,213 @@ public class RoonZoneHandlerTest {
 
         command(RoonBindingConstants.CHANNEL_CONTROL, PlayPauseType.PLAY);
         assertTrue(session.requests.isEmpty());
+    }
+
+    // album art
+
+    private void linkAlbumArt() {
+        when(callback.isChannelLinked(new ChannelUID(thingUID, RoonBindingConstants.CHANNEL_ALBUM_ART)))
+                .thenReturn(true);
+    }
+
+    private void streamZoneWithArt(String imageKey) {
+        session.stream("zones", "Changed", """
+                {"zones_changed":[{"zone_id":"%s","display_name":"Bedroom","state":"playing",
+                  "now_playing":{"seek_position":1,"length":145,"image_key":"%s",
+                    "three_line":{"line1":"Track","line2":"Artist","line3":"Album"}}}]}
+                """.formatted(ZONE_ID, imageKey));
+    }
+
+    private FakeRoonSession.Requested onlyImageRequest(String imageKey, int size) {
+        FakeRoonSession.Requested request = session.onlyRequest();
+        assertEquals("com.roonlabs.image:1", request.service());
+        assertEquals("get_image", request.name());
+        assertEquals(json(
+                "{\"image_key\":\"%s\",\"scale\":\"fit\",\"width\":%d,\"height\":%d}".formatted(imageKey, size, size)),
+                request.body());
+        return request;
+    }
+
+    private static void answerImage(FakeRoonSession.Requested request, byte[] bytes, String contentType) {
+        request.callback().onResponse(
+                RpcTestSupport.response(MooMessage.complete("Success").requestId(9).body(bytes, contentType).build()));
+    }
+
+    @Test
+    public void albumArtIsFetchedOnceAndRendered() {
+        linkAlbumArt();
+        handler.initialize();
+        streamZoneWithArt("key-a");
+
+        byte[] jpeg = { (byte) 0xFF, (byte) 0xD8, 1, 2 };
+        answerImage(onlyImageRequest("key-a", 500), jpeg, "image/jpeg");
+        assertEquals(new RawType(jpeg, "image/jpeg"), states.get(RoonBindingConstants.CHANNEL_ALBUM_ART));
+
+        // the next event with the same key must neither fetch nor push the bytes again
+        session.requests.clear();
+        states.clear();
+        streamZoneWithArt("key-a");
+        assertTrue(session.requests.isEmpty());
+        assertNull(states.get(RoonBindingConstants.CHANNEL_ALBUM_ART));
+    }
+
+    @Test
+    public void aNewImageKeyRefetches() {
+        linkAlbumArt();
+        handler.initialize();
+        streamZoneWithArt("key-a");
+        answerImage(session.onlyRequest(), new byte[] { 1 }, "image/jpeg");
+        session.requests.clear();
+
+        streamZoneWithArt("key-b");
+        byte[] png = { (byte) 0x89, 'P', 'N', 'G' };
+        answerImage(onlyImageRequest("key-b", 500), png, "image/png");
+        assertEquals(new RawType(png, "image/png"), states.get(RoonBindingConstants.CHANNEL_ALBUM_ART));
+    }
+
+    @Test
+    public void theArtSizeComesFromTheThingConfiguration() {
+        when(thing.getConfiguration()).thenReturn(new Configuration(Map.of("zoneId", ZONE_ID, "albumArtSize", 1200)));
+        linkAlbumArt();
+        handler.initialize();
+        streamZoneWithArt("key-a");
+        onlyImageRequest("key-a", 1200);
+    }
+
+    @Test
+    public void aNonsenseArtSizeFallsBackToTheDefault() {
+        // the XML bounds the value in the UI, but a hand-written .things file can carry anything
+        when(thing.getConfiguration()).thenReturn(new Configuration(Map.of("zoneId", ZONE_ID, "albumArtSize", -5)));
+        linkAlbumArt();
+        handler.initialize();
+        streamZoneWithArt("key-a");
+        onlyImageRequest("key-a", 500);
+    }
+
+    @Test
+    public void aZoneWithoutArtRendersUndefAndFetchesNothing() {
+        linkAlbumArt();
+        handler.initialize();
+        streamPlayingZone(); // its now_playing carries no image_key
+        assertEquals(UnDefType.UNDEF, states.get(RoonBindingConstants.CHANNEL_ALBUM_ART));
+        assertTrue(session.requests.isEmpty());
+    }
+
+    @Test
+    public void anUnlinkedArtChannelIsNotFetched() {
+        // isChannelLinked is not stubbed and thus false: fetching art nobody consumes would be waste
+        handler.initialize();
+        streamZoneWithArt("key-a");
+        assertTrue(session.requests.isEmpty());
+
+        // the link arrives later; the render catches up
+        linkAlbumArt();
+        handler.channelLinked(new ChannelUID(thingUID, RoonBindingConstants.CHANNEL_ALBUM_ART));
+        onlyImageRequest("key-a", 500);
+    }
+
+    @Test
+    public void aRefusedFetchGoesUndefAndIsNotRetriedUntilTheKeyChanges() {
+        linkAlbumArt();
+        handler.initialize();
+        streamZoneWithArt("key-a");
+        session.answer(session.onlyRequest(), "InvalidRequest");
+        assertEquals(UnDefType.UNDEF, states.get(RoonBindingConstants.CHANNEL_ALBUM_ART));
+
+        session.requests.clear();
+        streamZoneWithArt("key-a");
+        assertTrue(session.requests.isEmpty(), "asking again for a refused key would get the same answer");
+
+        streamZoneWithArt("key-b");
+        onlyImageRequest("key-b", 500);
+    }
+
+    @Test
+    public void aRefreshFetchesTheArtAgain() {
+        linkAlbumArt();
+        handler.initialize();
+        streamZoneWithArt("key-a");
+        byte[] jpeg = { 7, 7 };
+        answerImage(session.onlyRequest(), jpeg, "image/jpeg");
+        session.requests.clear();
+        states.clear();
+
+        // the handler keeps no copy of the bytes to answer a REFRESH from; it must ask the core again
+        command(RoonBindingConstants.CHANNEL_ALBUM_ART, RefreshType.REFRESH);
+        answerImage(onlyImageRequest("key-a", 500), jpeg, "image/jpeg");
+        assertEquals(new RawType(jpeg, "image/jpeg"), states.get(RoonBindingConstants.CHANNEL_ALBUM_ART));
+    }
+
+    @Test
+    public void aStaleArtResponseIsDroppedAndNeverDuplicatesTheCurrentFetch() {
+        linkAlbumArt();
+        handler.initialize();
+        streamZoneWithArt("key-a");
+        FakeRoonSession.Requested fetchA = session.onlyRequest();
+        session.requests.clear();
+
+        // the zone moves on while A is on the wire; B's fetch goes out at once
+        streamZoneWithArt("key-b");
+        FakeRoonSession.Requested fetchB = session.onlyRequest();
+        session.requests.clear();
+
+        // A lands late: obsolete bytes must not reach the channel, and B's running fetch must not be doubled
+        answerImage(fetchA, new byte[] { 1 }, "image/jpeg");
+        assertNull(states.get(RoonBindingConstants.CHANNEL_ALBUM_ART));
+        assertTrue(session.requests.isEmpty());
+
+        byte[] current = { 2 };
+        answerImage(fetchB, current, "image/jpeg");
+        assertEquals(new RawType(current, "image/jpeg"), states.get(RoonBindingConstants.CHANNEL_ALBUM_ART));
+    }
+
+    @Test
+    public void aStaleResponseAfterTheCurrentOneLeavesTheShownArtAlone() {
+        linkAlbumArt();
+        handler.initialize();
+        streamZoneWithArt("key-a");
+        FakeRoonSession.Requested fetchA = session.onlyRequest();
+        session.requests.clear();
+
+        streamZoneWithArt("key-b");
+        FakeRoonSession.Requested fetchB = session.onlyRequest();
+        session.requests.clear();
+
+        // B overtakes A on the wire and is shown; A's late answer must change nothing
+        byte[] current = { 2 };
+        answerImage(fetchB, current, "image/jpeg");
+        answerImage(fetchA, new byte[] { 1 }, "image/jpeg");
+        assertEquals(new RawType(current, "image/jpeg"), states.get(RoonBindingConstants.CHANNEL_ALBUM_ART));
+        assertTrue(session.requests.isEmpty());
+    }
+
+    @Test
+    public void aLostFetchDecidesNothingAndTheNextEventRetries() {
+        linkAlbumArt();
+        handler.initialize();
+        streamZoneWithArt("key-a");
+        session.onlyRequest().callback().onConnectionLost();
+        assertNull(states.get(RoonBindingConstants.CHANNEL_ALBUM_ART), "an aborted fetch says nothing about the key");
+
+        session.requests.clear();
+        streamZoneWithArt("key-a");
+        onlyImageRequest("key-a", 500);
+    }
+
+    @Test
+    public void artStoppingMidFetchRendersUndefAndDropsTheLateResult() {
+        linkAlbumArt();
+        handler.initialize();
+        streamZoneWithArt("key-a");
+        FakeRoonSession.Requested fetchA = session.onlyRequest();
+
+        // playback stops while the fetch is on the wire
+        session.stream("zones", "Changed",
+                "{\"zones_changed\":[{\"zone_id\":\"%s\",\"state\":\"stopped\"}]}".formatted(ZONE_ID));
+        assertEquals(UnDefType.UNDEF, states.get(RoonBindingConstants.CHANNEL_ALBUM_ART));
+
+        answerImage(fetchA, new byte[] { 1 }, "image/jpeg");
+        assertEquals(UnDefType.UNDEF, states.get(RoonBindingConstants.CHANNEL_ALBUM_ART));
     }
 
     @Test

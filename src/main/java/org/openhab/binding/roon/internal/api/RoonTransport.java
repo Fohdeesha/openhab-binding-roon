@@ -61,7 +61,8 @@ import com.google.gson.JsonObject;
  * back through the subscriptions — the core confirms every change there within milliseconds, so nothing is
  * echoed locally — and
  * a refusal is logged, because there is no caller to report it to by the time it arrives. While no session is
- * attached commands are dropped with a log line; the Things sit OFFLINE then anyway.
+ * attached commands are dropped with a log line; the Things sit OFFLINE then anyway. {@link #fetchImage}
+ * rides the same session but reports its outcome to its caller — an image is a result, not a state change.
  *
  * @author Fohdeesha - Initial contribution
  */
@@ -277,6 +278,82 @@ public final class RoonTransport {
         body.addProperty("output_id", outputId);
         body.addProperty("how", how);
         sendCommand("mute", body, how + " on output " + outputId);
+    }
+
+    /**
+     * Fetches an image from the core's image service, scaled to fit within a square of the given size. The
+     * result arrives asynchronously on the given callback; unlike the transport commands there is no
+     * confirming event stream for images, so the response body is the whole result.
+     *
+     * @param imageKey the image's key, as another service (e.g. {@code now_playing}) named it
+     * @param size the bounding square in pixels; the core scales the image to fit it, preserving the aspect
+     *            ratio
+     * @param callback receives the image, or the reason there is none
+     */
+    public void fetchImage(String imageKey, int size, RoonImageCallback callback) {
+        RoonSession target;
+        synchronized (lock) {
+            target = session;
+        }
+        if (target == null) {
+            callback.onUnavailable();
+            return;
+        }
+        JsonObject body = new JsonObject();
+        body.addProperty("image_key", imageKey);
+        body.addProperty("scale", "fit"); // fit never crops or distorts; width/height are mandatory with scale
+        body.addProperty("width", size);
+        body.addProperty("height", size);
+        // no format property: the core then picks JPEG or PNG as suits the source material
+        try {
+            target.request(RoonExtension.SERVICE_IMAGE, "get_image", body, new MooRpcCallback() {
+                @Override
+                public void onResponse(MooRpcResponse response) {
+                    if (!response.isComplete()) {
+                        // get_image is a single-answer exchange; hold out for the COMPLETE
+                        logger.debug("Ignoring an unexpected {} while fetching image {}", response.getName(), imageKey);
+                        return;
+                    }
+                    if (!response.isSuccess()) {
+                        callback.onRefused(imageRefusalReason(response));
+                        return;
+                    }
+                    byte[] bytes = response.getMessage().getBody();
+                    if (bytes == null) {
+                        callback.onRefused("Success without image data");
+                        return;
+                    }
+                    // the codec guarantees a body always travels with its content type; the fallback merely
+                    // satisfies the type system
+                    String contentType = response.getMessage().getContentType();
+                    callback.onImage(bytes, contentType == null ? "application/octet-stream" : contentType);
+                }
+
+                @Override
+                public void onConnectionLost() {
+                    callback.onUnavailable();
+                }
+            });
+        } catch (IOException e) {
+            // a failed send has torn the connection down already; the session end handles the rest
+            logger.debug("Fetching image {} failed: {}", imageKey, e.getMessage());
+            callback.onUnavailable();
+        }
+    }
+
+    /**
+     * Unlike the transport's bodyless errors, the image service's refusals can carry a JSON body whose
+     * {@code message} explains the problem (live-observed on {@code InvalidRequest}); worth carrying into the
+     * log.
+     */
+    private static String imageRefusalReason(MooRpcResponse response) {
+        try {
+            JsonObject body = response.jsonBody();
+            String message = body == null ? null : JsonFields.string(body, "message");
+            return message == null ? response.getName() : response.getName() + " (" + message + ")";
+        } catch (MooRpcException e) {
+            return response.getName();
+        }
     }
 
     private void sendCommand(String endpoint, JsonObject body, String description) {

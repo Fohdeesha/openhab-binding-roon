@@ -23,12 +23,23 @@ import org.eclipse.jdt.annotation.Nullable;
 @NonNullByDefault
 public class RoonZoneConfiguration {
 
+    /** The album art size used when the configuration carries none (or nonsense from a hand-written file). */
+    public static final int DEFAULT_ALBUM_ART_SIZE = 500;
+
     /** Id of the zone on the core; filled by discovery. */
     public String zoneId = "";
+
+    /** Size of the bounding square the album art is fetched to fit, in pixels. */
+    public int albumArtSize = DEFAULT_ALBUM_ART_SIZE;
 
     /** Returns the configured zone id, or {@code null} if not configured. */
     public @Nullable String zoneIdOrNull() {
         String value = zoneId.trim();
         return value.isEmpty() ? null : value;
+    }
+
+    /** Returns the configured album art size; a value a .things file could carry but no image can have falls back. */
+    public int albumArtSizeOrDefault() {
+        return albumArtSize >= 1 ? albumArtSize : DEFAULT_ALBUM_ART_SIZE;
     }
 }

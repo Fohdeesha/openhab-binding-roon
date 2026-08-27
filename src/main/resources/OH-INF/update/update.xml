@@ -9,6 +9,11 @@
 				<type>roon:stop</type>
 			</add-channel>
 		</instruction-set>
+		<instruction-set targetVersion="2">
+			<add-channel id="albumArt">
+				<type>roon:album-art</type>
+			</add-channel>
+		</instruction-set>
 	</thing-type>
 
 </update:update-descriptions>

@@ -18,6 +18,7 @@ import org.eclipse.jdt.annotation.NonNullByDefault;
 import org.eclipse.jdt.annotation.Nullable;
 import org.openhab.binding.roon.internal.RoonBindingConstants;
 import org.openhab.binding.roon.internal.api.RoonControl;
+import org.openhab.binding.roon.internal.api.RoonImageCallback;
 import org.openhab.binding.roon.internal.api.RoonNowPlaying;
 import org.openhab.binding.roon.internal.api.RoonOutput;
 import org.openhab.binding.roon.internal.api.RoonTransport;
@@ -29,6 +30,7 @@ import org.openhab.core.library.types.NextPreviousType;
 import org.openhab.core.library.types.OnOffType;
 import org.openhab.core.library.types.PlayPauseType;
 import org.openhab.core.library.types.QuantityType;
+import org.openhab.core.library.types.RawType;
 import org.openhab.core.library.types.RewindFastforwardType;
 import org.openhab.core.library.types.StringType;
 import org.openhab.core.library.unit.Units;
@@ -58,6 +60,11 @@ import org.slf4j.LoggerFactory;
  * changed zone within milliseconds. Commands are sent as given, without checking the zone's
  * {@code is_*_allowed} flags first: the flags can lag reality, and the core refuses harmlessly.
  *
+ * <p>
+ * The album art channel is the exception to pure event rendering: the zone events carry only an
+ * {@code image_key}, and the bytes behind it are fetched from the core's image service when the key changes —
+ * see {@link #renderAlbumArt}.
+ *
  * @author Fohdeesha - Initial contribution
  */
 @NonNullByDefault
@@ -73,7 +80,18 @@ public class RoonZoneHandler extends BaseThingHandler implements RoonTransportLi
     private final Logger logger = LoggerFactory.getLogger(RoonZoneHandler.class);
 
     private @Nullable String zoneId; // set in initialize()
+    private int albumArtSize = RoonZoneConfiguration.DEFAULT_ALBUM_ART_SIZE; // set in initialize()
     private @Nullable RoonTransport transport; // set while initialized under a working Bridge
+
+    // The album art channel is the one channel not re-rendered wholesale on every zone event: a fetch plus a
+    // multi-kilobyte state update per event would be waste, so this bookkeeping decides when the channel
+    // actually changes. The keys mean: what the channel should show, what it does show, what the core refused
+    // (not asked again until the zone moves on), and what is being fetched right now.
+    private final Object artLock = new Object();
+    private @Nullable String artTargetKey; // guarded by artLock
+    private @Nullable String artShownKey; // guarded by artLock
+    private @Nullable String artFailedKey; // guarded by artLock
+    private @Nullable String artFetchKey; // guarded by artLock
 
     public RoonZoneHandler(Thing thing) {
         super(thing);
@@ -81,8 +99,10 @@ public class RoonZoneHandler extends BaseThingHandler implements RoonTransportLi
 
     @Override
     public void initialize() {
-        String zoneId = getConfigAs(RoonZoneConfiguration.class).zoneIdOrNull();
+        RoonZoneConfiguration config = getConfigAs(RoonZoneConfiguration.class);
+        String zoneId = config.zoneIdOrNull();
         this.zoneId = zoneId;
+        this.albumArtSize = config.albumArtSizeOrDefault();
         if (zoneId == null) {
             updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.CONFIGURATION_ERROR,
                     "Configure the zone's id (use discovery)");
@@ -111,6 +131,14 @@ public class RoonZoneHandler extends BaseThingHandler implements RoonTransportLi
     @Override
     public void handleCommand(ChannelUID channelUID, Command command) {
         if (command instanceof RefreshType) {
+            if (RoonBindingConstants.CHANNEL_ALBUM_ART.equals(channelUID.getId())) {
+                // a REFRESH must re-deliver the bytes — the handler keeps no copy to answer from, so forget
+                // what is shown (and any earlier refusal) to make the render below fetch again
+                synchronized (artLock) {
+                    artShownKey = null;
+                    artFailedKey = null;
+                }
+            }
             refresh();
             return;
         }
@@ -286,12 +314,14 @@ public class RoonZoneHandler extends BaseThingHandler implements RoonTransportLi
             updateState(RoonBindingConstants.CHANNEL_ALBUM, UnDefType.UNDEF);
             updateState(RoonBindingConstants.CHANNEL_DURATION, UnDefType.UNDEF);
             updateState(RoonBindingConstants.CHANNEL_POSITION, UnDefType.UNDEF);
+            renderAlbumArt(null);
         } else {
             updateState(RoonBindingConstants.CHANNEL_TITLE, string(nowPlaying.getTitle()));
             updateState(RoonBindingConstants.CHANNEL_ARTIST, string(nowPlaying.getArtist()));
             updateState(RoonBindingConstants.CHANNEL_ALBUM, string(nowPlaying.getAlbum()));
             updateState(RoonBindingConstants.CHANNEL_DURATION, seconds(nowPlaying.getLengthSeconds()));
             updateState(RoonBindingConstants.CHANNEL_POSITION, seconds(nowPlaying.getSeekPositionSeconds()));
+            renderAlbumArt(nowPlaying.getImageKey());
         }
 
         RoonZoneSettings settings = zone.getSettings();
@@ -299,6 +329,121 @@ public class RoonZoneHandler extends BaseThingHandler implements RoonTransportLi
                 settings == null ? UnDefType.UNDEF : OnOffType.from(settings.isShuffle()));
         updateState(RoonBindingConstants.CHANNEL_REPEAT,
                 settings == null ? UnDefType.UNDEF : string(settings.getLoop()));
+    }
+
+    @Override
+    public void channelLinked(ChannelUID channelUID) {
+        if (RoonBindingConstants.CHANNEL_ALBUM_ART.equals(channelUID.getId())) {
+            // art is only fetched while something consumes it; the first link has a render to catch up on
+            RoonTransport transport = this.transport;
+            String zoneId = this.zoneId;
+            RoonZone zone = transport == null || zoneId == null ? null : transport.getZone(zoneId);
+            RoonNowPlaying nowPlaying = zone == null ? null : zone.getNowPlaying();
+            renderAlbumArt(nowPlaying == null ? null : nowPlaying.getImageKey());
+        }
+    }
+
+    /**
+     * Brings the album art channel to the given image key: nothing to show renders UNDEF, and a new key is
+     * fetched from the core — unless it is already shown, already on its way, refused by the core before, or
+     * nothing consumes the channel (fetching art nobody sees would tax the core for naught; a later link
+     * catches up through {@link #channelLinked}).
+     */
+    private void renderAlbumArt(@Nullable String imageKey) {
+        if (imageKey == null) {
+            synchronized (artLock) {
+                artTargetKey = null;
+                artShownKey = null;
+                artFailedKey = null; // a refusal binds to a key; when the zone moves on, the slate is clean
+            }
+            updateState(RoonBindingConstants.CHANNEL_ALBUM_ART, UnDefType.UNDEF);
+            return;
+        }
+        RoonTransport transport = this.transport;
+        if (transport == null || !isLinked(RoonBindingConstants.CHANNEL_ALBUM_ART)) {
+            synchronized (artLock) {
+                artTargetKey = imageKey;
+            }
+            return;
+        }
+        boolean fetch;
+        synchronized (artLock) {
+            artTargetKey = imageKey;
+            fetch = !imageKey.equals(artShownKey) && !imageKey.equals(artFailedKey) && !imageKey.equals(artFetchKey);
+            if (fetch) {
+                artFetchKey = imageKey;
+            }
+        }
+        if (fetch) {
+            fetchArt(transport, imageKey);
+        }
+    }
+
+    private void fetchArt(RoonTransport transport, String imageKey) {
+        transport.fetchImage(imageKey, albumArtSize, new RoonImageCallback() {
+            @Override
+            public void onImage(byte[] bytes, String contentType) {
+                boolean current;
+                String targetKey;
+                synchronized (artLock) {
+                    clearFetchMarker(imageKey);
+                    targetKey = artTargetKey;
+                    current = imageKey.equals(targetKey);
+                    if (current) {
+                        artShownKey = imageKey;
+                        artFailedKey = null;
+                    }
+                }
+                if (current) {
+                    updateState(RoonBindingConstants.CHANNEL_ALBUM_ART, new RawType(bytes, contentType));
+                } else if (targetKey != null) {
+                    // the zone moved on while this was in flight; the current art still needs fetching
+                    renderAlbumArt(targetKey);
+                }
+            }
+
+            @Override
+            public void onRefused(String reason) {
+                boolean current;
+                String targetKey;
+                synchronized (artLock) {
+                    clearFetchMarker(imageKey);
+                    targetKey = artTargetKey;
+                    current = imageKey.equals(targetKey);
+                    if (current) {
+                        // asking again for the same key would get the same answer; wait for the zone to move on
+                        artFailedKey = imageKey;
+                        artShownKey = null;
+                    }
+                }
+                if (current) {
+                    logger.warn("The core did not serve album art {}: {}", imageKey, reason);
+                    updateState(RoonBindingConstants.CHANNEL_ALBUM_ART, UnDefType.UNDEF);
+                } else if (targetKey != null) {
+                    renderAlbumArt(targetKey);
+                }
+            }
+
+            @Override
+            public void onUnavailable() {
+                // no connection (any more): nothing to render — the reconnected zone stream re-drives the art
+                synchronized (artLock) {
+                    clearFetchMarker(imageKey);
+                }
+            }
+        });
+    }
+
+    /**
+     * Releases the in-flight marker, but only when this fetch still owns it: a fetch for a newer key may
+     * already have taken the slot while this one was on the wire, and its marker must survive this
+     * completion — clearing it blindly would let the stale-response re-drive fetch that key a second time.
+     * Callers hold {@code artLock}.
+     */
+    private void clearFetchMarker(String imageKey) {
+        if (imageKey.equals(artFetchKey)) {
+            artFetchKey = null;
+        }
     }
 
     private static State string(@Nullable String value) {

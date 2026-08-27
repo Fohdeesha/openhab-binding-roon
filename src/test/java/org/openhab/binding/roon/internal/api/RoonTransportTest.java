@@ -393,6 +393,116 @@ public class RoonTransportTest {
         assertEquals(1, session.requests.size());
     }
 
+    // image fetches
+
+    /** Records the one outcome of a fetch as a readable line. */
+    private static class RecordingImageCallback implements RoonImageCallback {
+        final List<String> outcomes = new ArrayList<>();
+
+        @Override
+        public void onImage(byte[] bytes, String contentType) {
+            outcomes.add("image:" + bytes.length + ":" + contentType);
+        }
+
+        @Override
+        public void onRefused(String reason) {
+            outcomes.add("refused:" + reason);
+        }
+
+        @Override
+        public void onUnavailable() {
+            outcomes.add("unavailable");
+        }
+    }
+
+    private final RecordingImageCallback imageCallback = new RecordingImageCallback();
+
+    @Test
+    public void fetchImageSendsTheDocumentedWireBody() {
+        attached();
+        transport.fetchImage("abcd1234", 500, imageCallback);
+
+        FakeRoonSession.Requested request = session.onlyRequest();
+        assertEquals("com.roonlabs.image:1", request.service());
+        assertEquals("get_image", request.name());
+        // width and height are mandatory once scale is set; fit preserves the aspect ratio
+        assertEquals(json("{\"image_key\":\"abcd1234\",\"scale\":\"fit\",\"width\":500,\"height\":500}"),
+                request.body());
+        assertTrue(imageCallback.outcomes.isEmpty(), "no outcome before the core answers");
+    }
+
+    @Test
+    public void aServedImageArrivesWithItsBytesAndContentType() {
+        attached();
+        transport.fetchImage("abcd1234", 500, imageCallback);
+
+        byte[] jpeg = { (byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0, 42 };
+        session.onlyRequest().callback().onResponse(
+                RpcTestSupport.response(MooMessage.complete("Success").requestId(9).body(jpeg, "image/jpeg").build()));
+        assertEquals(List.of("image:5:image/jpeg"), imageCallback.outcomes);
+    }
+
+    @Test
+    public void anUnexpectedContinueIsHeldOutForTheComplete() {
+        attached();
+        transport.fetchImage("abcd1234", 500, imageCallback);
+
+        FakeRoonSession.Requested request = session.onlyRequest();
+        request.callback()
+                .onResponse(RpcTestSupport.response(MooMessage.continuation("Progress").requestId(9).build()));
+        assertTrue(imageCallback.outcomes.isEmpty(), "a CONTINUE is not the image");
+
+        byte[] png = { (byte) 0x89, 'P', 'N', 'G', 13 };
+        request.callback().onResponse(
+                RpcTestSupport.response(MooMessage.complete("Success").requestId(9).body(png, "image/png").build()));
+        assertEquals(List.of("image:5:image/png"), imageCallback.outcomes);
+    }
+
+    @Test
+    public void aRefusedImageFetchReportsTheResponseName() {
+        attached();
+        transport.fetchImage("bogus", 500, imageCallback);
+        session.answer(session.onlyRequest(), "InvalidRequest");
+        assertEquals(List.of("refused:InvalidRequest"), imageCallback.outcomes);
+    }
+
+    @Test
+    public void aRefusalWithAMessageBodyCarriesTheDetail() {
+        attached();
+        transport.fetchImage("abcd1234", 500, imageCallback);
+        // live-observed: the image service, unlike the transport, explains some errors in a JSON body
+        session.onlyRequest().callback().onResponse(RpcTestSupport.response(MooMessage.complete("InvalidRequest")
+                .requestId(9).jsonBody("{\"message\":\"JSON: missing required int field: width\"}").build()));
+        assertEquals(List.of("refused:InvalidRequest (JSON: missing required int field: width)"),
+                imageCallback.outcomes);
+    }
+
+    @Test
+    public void aSuccessWithoutBytesIsARefusal() {
+        attached();
+        transport.fetchImage("abcd1234", 500, imageCallback);
+        // never observed live, but a bodyless Success carries nothing a caller could render
+        session.answer(session.onlyRequest(), "Success");
+        assertEquals(List.of("refused:Success without image data"), imageCallback.outcomes);
+    }
+
+    @Test
+    public void fetchImageWithoutAConnectionIsUnavailable() {
+        transport.fetchImage("abcd1234", 500, imageCallback);
+        assertEquals(List.of("unavailable"), imageCallback.outcomes);
+        assertTrue(session.requests.isEmpty());
+
+        attached();
+        session.failRequests = true;
+        transport.fetchImage("abcd1234", 500, imageCallback);
+        assertEquals(List.of("unavailable", "unavailable"), imageCallback.outcomes);
+
+        session.failRequests = false;
+        transport.fetchImage("abcd1234", 500, imageCallback);
+        session.onlyRequest().callback().onConnectionLost();
+        assertEquals(List.of("unavailable", "unavailable", "unavailable"), imageCallback.outcomes);
+    }
+
     @Test
     public void aFailingListenerDoesNotStopDispatch() {
         RoonTransport transport = new RoonTransport();
