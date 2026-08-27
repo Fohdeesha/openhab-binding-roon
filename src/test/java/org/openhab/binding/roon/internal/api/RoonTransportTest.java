@@ -102,6 +102,24 @@ public class RoonTransportTest {
     }
 
     @Test
+    public void anAlreadyEndedSessionIsNotAttached() {
+        // a Registered can still be in delivery while its session already ended on another thread; adopting
+        // the spent session could clobber a live one a newer registration attached meanwhile
+        attached();
+        FakeRoonSession spent = new FakeRoonSession();
+        spent.ended = true;
+
+        transport.attach(spent);
+
+        assertTrue(spent.subscriptions.isEmpty(), "an ended session must not be subscribed on");
+        // the mirror still serves the live session's streams
+        session.stream("zones", "Changed", """
+                {"zones_added":[{"zone_id":"1601aa","display_name":"Bedroom","state":"paused"}]}
+                """);
+        assertNotNull(transport.getZone("1601aa"));
+    }
+
+    @Test
     public void subscribedBodySeedsTheCacheAndChangedReplacesWholesale() {
         attached();
         session.stream("zones", "Subscribed", """

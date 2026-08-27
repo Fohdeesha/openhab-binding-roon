@@ -141,7 +141,9 @@ public final class MooRpcConnection implements MooTransportListener {
      * @param callback receives every response of the exchange
      * @return the request id used
      * @throws IOException if the connection is closed or the transport cannot send; the callback is unregistered
-     *             again and will not be invoked
+     *             again and will not be invoked — except when the connection closes concurrently with the call,
+     *             where the closing thread may already have delivered {@link MooRpcCallback#onConnectionLost()}
+     *             before the send failure surfaces here. Callbacks must tolerate that one overlap.
      */
     public int sendRequest(String service, String name, @Nullable JsonObject body, MooRpcCallback callback)
             throws IOException {
@@ -279,12 +281,18 @@ public final class MooRpcConnection implements MooTransportListener {
 
     private void dispatchResponse(MooMessage message) {
         MooRpcCallback callback;
+        boolean closedMeanwhile;
         synchronized (stateLock) {
             if (message.getVerb() == MooVerb.COMPLETE) {
                 callback = pendingExchanges.remove(message.getRequestId());
             } else {
                 callback = pendingExchanges.get(message.getRequestId());
             }
+            closedMeanwhile = closed;
+        }
+        if (callback == null && closedMeanwhile) {
+            // a local close flushed the exchange while this frame was already in flight; nothing is wrong
+            return;
         }
         if (callback == null) {
             // first-party behaviour: a response we cannot place means the peers disagree about the

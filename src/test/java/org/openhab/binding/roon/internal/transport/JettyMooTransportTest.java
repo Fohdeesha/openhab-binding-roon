@@ -19,6 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -32,6 +33,7 @@ import org.eclipse.jdt.annotation.NonNullByDefault;
 import org.eclipse.jdt.annotation.Nullable;
 import org.eclipse.jetty.websocket.api.RemoteEndpoint;
 import org.eclipse.jetty.websocket.api.Session;
+import org.eclipse.jetty.websocket.api.WebSocketException;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.openhab.binding.roon.internal.protocol.rpc.MooTransportListener;
@@ -157,5 +159,43 @@ public class JettyMooTransportTest {
         transport.sendPing();
         verify(remote).sendPing(any(ByteBuffer.class));
         assertTrue(closeReasons.isEmpty());
+    }
+
+    @Test
+    public void aRuntimeExceptionFromASendSurfacesAsAnIOException() throws Exception {
+        // Jetty reports "session closed since the isOpen check" as an unchecked WebSocketException; every
+        // caller's recovery path handles IOException, so the unchecked form must not escape past this class
+        connect();
+        doThrow(new WebSocketException("session closed (test)")).when(remote).sendBytes(any(ByteBuffer.class));
+        doThrow(new WebSocketException("session closed (test)")).when(remote).sendPing(any(ByteBuffer.class));
+
+        assertThrows(IOException.class, () -> transport.send(new byte[] { 1 }));
+        assertThrows(IOException.class, transport::sendPing);
+    }
+
+    @Test
+    public void aRuntimeExceptionFetchingTheRemoteSurfacesAsAnIOException() {
+        connect();
+        when(session.getRemote()).thenThrow(new WebSocketException("session closed (test)"));
+
+        assertThrows(IOException.class, () -> transport.send(new byte[] { 1 }));
+    }
+
+    @Test
+    public void aSessionArrivingAfterAbortIsDisconnectedImmediately() throws Exception {
+        // a connect can be given up on (e.g. a timeout) while the upgrade still completes in the background;
+        // the late session must not stay open with nobody left to ever close it
+        transport.abort();
+        connect();
+
+        verify(session).disconnect();
+    }
+
+    @Test
+    public void aSessionArrivingAfterCloseIsDisconnectedImmediately() throws Exception {
+        transport.close();
+        connect();
+
+        verify(session).disconnect();
     }
 }

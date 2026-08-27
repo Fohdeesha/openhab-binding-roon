@@ -37,6 +37,7 @@ public class JettyMooTransportConnector implements MooTransportConnector {
     private static final long CONNECT_TIMEOUT_SECONDS = 10;
 
     private final WebSocketClient client;
+    private final long connectTimeoutSeconds;
 
     /**
      * Creates the connector.
@@ -44,7 +45,13 @@ public class JettyMooTransportConnector implements MooTransportConnector {
      * @param client the started Jetty client to dial with
      */
     public JettyMooTransportConnector(WebSocketClient client) {
+        this(client, CONNECT_TIMEOUT_SECONDS);
+    }
+
+    // package-private so tests can shrink the wait
+    JettyMooTransportConnector(WebSocketClient client, long connectTimeoutSeconds) {
         this.client = client;
+        this.connectTimeoutSeconds = connectTimeoutSeconds;
     }
 
     @Override
@@ -60,11 +67,15 @@ public class JettyMooTransportConnector implements MooTransportConnector {
             throw new IOException("cannot start connecting to " + uri + ": " + e.getMessage(), e);
         }
         try {
-            future.get(CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            future.get(connectTimeoutSeconds, TimeUnit.SECONDS);
         } catch (TimeoutException e) {
+            // the abort terminates the transport, so a session that still completes the upgrade after the
+            // cancel is disconnected on arrival instead of sitting open with no owner
             future.cancel(true);
+            transport.abort();
             throw new IOException("connecting to " + uri + " timed out");
         } catch (ExecutionException e) {
+            transport.abort();
             Throwable cause = e.getCause();
             throw new IOException(
                     "connecting to " + uri + " failed: " + (cause == null ? e.getMessage() : cause.getMessage()),
@@ -72,6 +83,7 @@ public class JettyMooTransportConnector implements MooTransportConnector {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             future.cancel(true);
+            transport.abort();
             throw new IOException("connecting to " + uri + " was interrupted");
         }
         return transport;

@@ -25,8 +25,11 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -557,5 +560,48 @@ public class RoonCoreSessionTest {
         assertTrue(session.isEnded());
         assertEquals(List.of(RoonSessionEndReason.CONNECTION_LOST), listener.endReasons);
         assertEquals("died during setup", listener.endDetails.get(0));
+    }
+
+    @Test
+    public void connectionDyingDuringSetupLeavesNoPeriodicTasksBehind() throws Exception {
+        // the end runs before the watchdog and keepalive exist, so it cancels nothing — the tasks scheduled
+        // right after must not stay live, or every died-at-birth reconnect attempt leaks two of them forever
+        RecordingScheduler recordingScheduler = new RecordingScheduler();
+        try {
+            RoonCoreSession session = RoonCoreSession.open((host, port, transportListener) -> {
+                FakeMooTransport created = new FakeMooTransport(transportListener);
+                transportField = created;
+                created.onNextSend = () -> created.deliverClosed("died during setup");
+                return created;
+            }, "192.168.1.25", 9330, null, coreId -> null, "9.9.9", listener, recordingScheduler, clock::get,
+                    TimeUnit.SECONDS.toNanos(30), HOUR_MILLIS, HOUR_MILLIS);
+
+            assertTrue(session.isEnded());
+            assertEquals(2, recordingScheduler.fixedDelayTasks.size(),
+                    "the watchdog and the keepalive are expected to have been scheduled");
+            for (ScheduledFuture<?> task : recordingScheduler.fixedDelayTasks) {
+                assertTrue(task.isCancelled(), "a periodic task outlived its already-ended session");
+            }
+        } finally {
+            recordingScheduler.shutdownNow();
+        }
+    }
+
+    /** A real scheduler that records the futures of the fixed-delay tasks handed to it. */
+    private static class RecordingScheduler extends ScheduledThreadPoolExecutor {
+        final List<ScheduledFuture<?>> fixedDelayTasks = new CopyOnWriteArrayList<>();
+
+        RecordingScheduler() {
+            super(1);
+        }
+
+        @Override
+        @NonNullByDefault({}) // the JDK superclass constrains no parameters, so the override must not either
+        public ScheduledFuture<?> scheduleWithFixedDelay(Runnable command, long initialDelay, long delay,
+                TimeUnit unit) {
+            ScheduledFuture<?> future = super.scheduleWithFixedDelay(command, initialDelay, delay, unit);
+            fixedDelayTasks.add(future);
+            return future;
+        }
     }
 }

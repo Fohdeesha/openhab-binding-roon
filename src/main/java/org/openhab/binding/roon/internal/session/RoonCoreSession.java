@@ -195,6 +195,12 @@ public final class RoonCoreSession implements RoonSession {
         if (pendingEnd != null) {
             pendingEnd.run();
         }
+        if (ended.get()) {
+            // an end that raced the scheduling above found the task fields still empty and cancelled nothing;
+            // without this the periodic tasks would tick as no-ops on the scheduler forever
+            cancel(watchdogTask);
+            cancel(keepaliveTask);
+        }
     }
 
     /** Returns the core's identity, known once the info response has arrived. */

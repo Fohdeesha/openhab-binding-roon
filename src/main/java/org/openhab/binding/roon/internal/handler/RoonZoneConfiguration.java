@@ -26,6 +26,14 @@ public class RoonZoneConfiguration {
     /** The album art size used when the configuration carries none (or nonsense from a hand-written file). */
     public static final int DEFAULT_ALBUM_ART_SIZE = 500;
 
+    /**
+     * The largest album art size served, matching the XML-declared maximum. The XML bound only guards the UI
+     * path — a hand-written .things file can carry anything, and the core upscales to whatever is asked
+     * (live-verified), so an unbounded size could exceed the transport's 16 MiB frame cap and kill the session
+     * on every fetch.
+     */
+    public static final int MAX_ALBUM_ART_SIZE = 2000;
+
     /** Id of the zone on the core; filled by discovery. */
     public String zoneId = "";
 
@@ -38,8 +46,14 @@ public class RoonZoneConfiguration {
         return value.isEmpty() ? null : value;
     }
 
-    /** Returns the configured album art size; a value a .things file could carry but no image can have falls back. */
+    /**
+     * Returns the configured album art size, bounded to what the connection can serve: nonsense a .things file
+     * could carry falls back to the default, and an oversized value is capped at {@link #MAX_ALBUM_ART_SIZE}.
+     */
     public int albumArtSizeOrDefault() {
-        return albumArtSize >= 1 ? albumArtSize : DEFAULT_ALBUM_ART_SIZE;
+        if (albumArtSize < 1) {
+            return DEFAULT_ALBUM_ART_SIZE;
+        }
+        return Math.min(albumArtSize, MAX_ALBUM_ART_SIZE);
     }
 }

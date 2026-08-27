@@ -107,6 +107,12 @@ public final class RoonTransport {
      * @param newSession the session to subscribe on
      */
     public void attach(RoonSession newSession) {
+        if (newSession.isEnded()) {
+            // a Registered can still be in delivery while its session already ended on another thread; adopting
+            // the spent session would at best subscribe into a closed connection, and at worst replace a live
+            // session a newer registration attached meanwhile
+            return;
+        }
         boolean hadState;
         synchronized (lock) {
             if (session == newSession) { // NOPMD — identity is the semantic: same instance = same streams

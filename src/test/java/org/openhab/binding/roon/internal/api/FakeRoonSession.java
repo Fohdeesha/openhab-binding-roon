@@ -50,6 +50,9 @@ public class FakeRoonSession implements RoonSession {
     /** When set, {@link #request} throws instead of recording, as a session with a dead connection would. */
     public boolean failRequests;
 
+    /** When set, the session reports itself as ended. */
+    public boolean ended;
+
     @Override
     public @Nullable RoonCoreInfo getCoreInfo() {
         return null;
@@ -57,12 +60,12 @@ public class FakeRoonSession implements RoonSession {
 
     @Override
     public boolean isRegistered() {
-        return true;
+        return !ended;
     }
 
     @Override
     public boolean isEnded() {
-        return false;
+        return ended;
     }
 
     @Override

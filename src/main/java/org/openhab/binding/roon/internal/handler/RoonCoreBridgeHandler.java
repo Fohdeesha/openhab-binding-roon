@@ -85,6 +85,7 @@ public class RoonCoreBridgeHandler extends BaseBridgeHandler {
     private @Nullable ScheduledFuture<?> pendingConnect; // guarded by lock
     private boolean running; // guarded by lock — true between initialize() and dispose()
     private boolean connecting; // guarded by lock — a connect cycle is in progress
+    private int runEpoch; // guarded by lock — bumped by initialize() and dispose(); see connectCycle()
     private int sessionGeneration; // guarded by lock — the latest attempt's number
     private int endedThrough; // guarded by lock — the highest generation whose session has already ended
     private int backoffIndex; // guarded by lock
@@ -110,6 +111,7 @@ public class RoonCoreBridgeHandler extends BaseBridgeHandler {
         }
         synchronized (lock) {
             running = true;
+            runEpoch++;
             backoffIndex = 0;
             consecutiveRejections = 0;
             ignoreStoredToken = false;
@@ -125,6 +127,7 @@ public class RoonCoreBridgeHandler extends BaseBridgeHandler {
         ScheduledFuture<?> connectToCancel;
         synchronized (lock) {
             running = false;
+            runEpoch++;
             connectToCancel = pendingConnect;
             pendingConnect = null;
             sessionToClose = session;
@@ -192,21 +195,38 @@ public class RoonCoreBridgeHandler extends BaseBridgeHandler {
     /**
      * One attempt to get a session up: the configured host first, then the core's discovered address. Runs on
      * the scheduler and may block for the connect and discovery timeouts; never concurrently with itself.
+     *
+     * <p>
+     * The cycle acts only while the epoch it started under is still current. A cycle can outlive its epoch: a
+     * configuration change bounces the handler through {@code dispose()} and {@code initialize()} while a cycle
+     * is blocked in a connect or discovery timeout, and such a cycle must neither adopt a session opened under
+     * the old configuration nor write status for the new epoch. The new epoch's own cycle, finding the old one
+     * still draining, retries shortly instead of giving up — nothing else would reschedule it.
      */
     private void connectCycle() {
+        int epoch;
         synchronized (lock) {
-            if (!running || connecting || session != null) {
+            if (!running || session != null) {
                 return;
             }
-            connecting = true;
-            pendingConnect = null;
+            if (connecting) {
+                epoch = -1; // a cycle from before a dispose()/initialize() bounce is still draining
+            } else {
+                connecting = true;
+                pendingConnect = null;
+                epoch = runEpoch;
+            }
+        }
+        if (epoch < 0) {
+            scheduleConnect(1);
+            return;
         }
         try {
             RoonCoreConfiguration config = getConfigAs(RoonCoreConfiguration.class);
             String uniqueId = config.uniqueIdOrNull();
             String host = config.hostOrNull();
 
-            if (host != null && attempt(host, config.port, uniqueId)) {
+            if (host != null && attempt(host, config.port, uniqueId, epoch)) {
                 return;
             }
             if (uniqueId != null) {
@@ -218,17 +238,16 @@ public class RoonCoreBridgeHandler extends BaseBridgeHandler {
                 }
                 if (located == null) {
                     recordError("core " + uniqueId + " did not answer discovery");
-                } else if (attempt(located.getHost(), located.getHttpPort(), uniqueId)) {
+                } else if (attempt(located.getHost(), located.getHttpPort(), uniqueId, epoch)) {
                     return;
                 }
             }
-            String detail;
-            synchronized (lock) {
-                detail = lastError;
-            }
-            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR,
-                    detail == null ? "Cannot reach the Roon core" : detail);
-            scheduleConnect(nextBackoffSeconds());
+            reportFailedCycle(epoch, null);
+        } catch (RuntimeException e) {
+            // the reconnect loop is fed only by this method scheduling its successor; an escaping exception
+            // would end it silently, leaving the Bridge OFFLINE forever with no retry
+            logger.warn("Connect cycle failed unexpectedly", e);
+            reportFailedCycle(epoch, "unexpected failure: " + e.getMessage());
         } finally {
             synchronized (lock) {
                 connecting = false;
@@ -236,14 +255,29 @@ public class RoonCoreBridgeHandler extends BaseBridgeHandler {
         }
     }
 
+    /** Ends a cycle that got no session up: report the collected failure detail and schedule the next cycle. */
+    private void reportFailedCycle(int epoch, @Nullable String overridingDetail) {
+        String detail;
+        synchronized (lock) {
+            if (!running || epoch != runEpoch) {
+                return; // the current epoch runs its own cycles and owns the status
+            }
+            detail = overridingDetail != null ? overridingDetail : lastError;
+        }
+        updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR,
+                detail == null ? "Cannot reach the Roon core" : detail);
+        scheduleConnect(nextBackoffSeconds());
+    }
+
     /**
      * Tries one address. Returns {@code true} when the cycle should stop — a session is up, or its immediate
-     * end has already scheduled the follow-up — and {@code false} when the next candidate should be tried.
+     * end has already scheduled the follow-up, or the cycle's epoch is over — and {@code false} when the next
+     * candidate should be tried.
      */
-    private boolean attempt(String host, int port, @Nullable String expectedCoreId) {
+    private boolean attempt(String host, int port, @Nullable String expectedCoreId, int epoch) {
         int generation;
         synchronized (lock) {
-            if (!running) {
+            if (!running || epoch != runEpoch) {
                 return true;
             }
             generation = ++sessionGeneration;
@@ -253,20 +287,21 @@ public class RoonCoreBridgeHandler extends BaseBridgeHandler {
         try {
             opened = opener.open(host, port, expectedCoreId, this::tokenFor,
                     new SessionEvents(generation, host + ":" + port));
-        } catch (IOException e) {
+        } catch (IOException | RuntimeException e) {
             logger.debug("Connecting to {}:{} failed: {}", host, port, e.getMessage());
             recordError(host + ":" + port + ": " + e.getMessage());
             return false;
         }
-        boolean disposedMeanwhile;
+        boolean staleMeanwhile;
         synchronized (lock) {
-            disposedMeanwhile = !running;
-            if (!disposedMeanwhile && endedThrough < generation) {
+            staleMeanwhile = !running || epoch != runEpoch;
+            if (!staleMeanwhile && endedThrough < generation) {
                 session = opened;
             }
             // an ended generation needs no storing: its end event has already run the reconnect policy
         }
-        if (disposedMeanwhile) {
+        if (staleMeanwhile) {
+            // opened after a dispose(), or under a configuration this handler no longer runs
             opened.close();
         }
         return true;
@@ -412,6 +447,12 @@ public class RoonCoreBridgeHandler extends BaseBridgeHandler {
             }
             updateCoreProperties(registration.getCoreInfo(), address);
             logger.debug("Registered with core {} at {}", registration.getCoreInfo(), address);
+            // the session can end on another thread while this Registered is still being delivered; re-checking
+            // right before acting keeps a just-died session from briefly showing ONLINE (the attach itself also
+            // refuses a session that has already ended)
+            if (!isCurrentGeneration(generation)) {
+                return;
+            }
             // subscriptions do not survive a reconnect, so the mirror re-subscribes on every registration;
             // on a repeat Registered of the same session, attach is a no-op
             transport.attach(registeredSession);

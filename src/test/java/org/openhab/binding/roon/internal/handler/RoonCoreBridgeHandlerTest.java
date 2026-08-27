@@ -32,6 +32,7 @@ import java.util.Map;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -157,14 +158,33 @@ public class RoonCoreBridgeHandlerTest {
         final BlockingQueue<OpenCall> calls = new LinkedBlockingQueue<>();
         // scripted before the events that trigger connect cycles; consumed by one cycle at a time
         final Deque<IOException> failures = new ConcurrentLinkedDeque<>();
+        final Deque<RuntimeException> runtimeFailures = new ConcurrentLinkedDeque<>();
         final AtomicInteger disposeCount = new AtomicInteger();
+        /** When set, the next {@link #open} blocks on it (after announcing itself) before proceeding. */
+        volatile @Nullable CountDownLatch openGate;
+        final CountDownLatch openBlocked = new CountDownLatch(1);
 
         @Override
         public RoonSession open(String host, int port, @Nullable String expectedCoreId, RoonTokenSource tokenSource,
                 RoonSessionListener listener) throws IOException {
+            CountDownLatch gate = openGate;
+            if (gate != null) {
+                openGate = null;
+                openBlocked.countDown();
+                try {
+                    gate.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("interrupted (test)");
+                }
+            }
             if (!failures.isEmpty()) {
                 calls.add(new OpenCall(host, port, expectedCoreId, tokenSource, listener, null));
                 throw failures.removeFirst();
+            }
+            if (!runtimeFailures.isEmpty()) {
+                calls.add(new OpenCall(host, port, expectedCoreId, tokenSource, listener, null));
+                throw runtimeFailures.removeFirst();
             }
             FakeSession session = new FakeSession();
             calls.add(new OpenCall(host, port, expectedCoreId, tokenSource, listener, session));
@@ -441,5 +461,47 @@ public class RoonCoreBridgeHandlerTest {
 
         assertNull(tokenStorage.get(CORE_ID));
         awaitStatus(ThingStatus.REMOVED, null);
+    }
+
+    @Test
+    public void aCycleSpanningADisposeInitializeBounceCannotInstallItsStaleSession() throws Exception {
+        // a configuration change bounces the handler through dispose() and initialize() while a connect cycle
+        // is blocked in its connect timeout; that cycle ran under the old configuration and must not win
+        CountDownLatch gate = new CountDownLatch(1);
+        opener.openGate = gate;
+        RoonCoreBridgeHandler handler = createHandler(Map.of("host", "192.168.1.25"));
+        handler.initialize();
+        assertTrue(opener.openBlocked.await(WAIT_SECONDS, TimeUnit.SECONDS), "expected the first open in flight");
+
+        handler.dispose();
+        handler.initialize();
+        gate.countDown();
+
+        // the pre-bounce cycle's session is closed, never adopted
+        OpenCall stale = awaitOpen();
+        FakeSession staleSession = stale.session;
+        assertNotNull(staleSession);
+        awaitCondition("the stale session is closed", () -> staleSession.closed);
+
+        // and the post-bounce epoch still gets its own working connection
+        OpenCall fresh = awaitOpen();
+        fresh.listener.onRegistered(fresh.openedSession(), registration(TOKEN));
+        awaitStatus(ThingStatus.ONLINE, null);
+    }
+
+    @Test
+    public void aRuntimeFailureInAConnectAttemptStillSchedulesTheRetry() throws Exception {
+        // the reconnect loop is fed only by each cycle scheduling the next; an unchecked exception out of the
+        // opener (e.g. a stopped Jetty client) must not end it silently
+        opener.runtimeFailures.add(new IllegalStateException("jetty client stopped (test)"));
+        createHandler(Map.of("host", "192.168.1.25")).initialize();
+
+        OpenCall failed = awaitOpen();
+        assertNull(failed.session);
+        awaitStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR);
+
+        OpenCall retried = awaitOpen();
+        retried.listener.onRegistered(retried.openedSession(), registration(TOKEN));
+        awaitStatus(ThingStatus.ONLINE, null);
     }
 }

@@ -51,6 +51,8 @@ public class JettyMooTransport implements MooTransport, WebSocketListener {
     private final MooTransportListener listener;
     private final Object sendLock = new Object();
     private final AtomicBoolean closedNotified = new AtomicBoolean();
+    /** Set by {@link #close()}/{@link #abort()}: no session is accepted (or kept) from then on. */
+    private final AtomicBoolean terminated = new AtomicBoolean();
 
     private volatile @Nullable Session session;
     private volatile @Nullable String pendingCloseReason;
@@ -70,8 +72,14 @@ public class JettyMooTransport implements MooTransport, WebSocketListener {
         if (session == null || !session.isOpen()) {
             throw new IOException("websocket is not open");
         }
-        synchronized (sendLock) {
-            session.getRemote().sendBytes(ByteBuffer.wrap(frame));
+        try {
+            synchronized (sendLock) {
+                session.getRemote().sendBytes(ByteBuffer.wrap(frame));
+            }
+        } catch (RuntimeException e) {
+            // Jetty reports "closed since the check above" as an unchecked WebSocketException; to every caller
+            // that is exactly a failed send, and only the checked form reaches their recovery paths
+            throw new IOException("websocket send failed: " + e.getMessage(), e);
         }
     }
 
@@ -81,13 +89,18 @@ public class JettyMooTransport implements MooTransport, WebSocketListener {
         if (session == null || !session.isOpen()) {
             throw new IOException("websocket is not open");
         }
-        synchronized (sendLock) {
-            session.getRemote().sendPing(ByteBuffer.wrap(new byte[] { 'R' }));
+        try {
+            synchronized (sendLock) {
+                session.getRemote().sendPing(ByteBuffer.wrap(new byte[] { 'R' }));
+            }
+        } catch (RuntimeException e) {
+            throw new IOException("websocket ping failed: " + e.getMessage(), e);
         }
     }
 
     @Override
     public void close() {
+        terminated.set(true);
         Session session = this.session;
         if (session != null) {
             try {
@@ -102,13 +115,10 @@ public class JettyMooTransport implements MooTransport, WebSocketListener {
 
     @Override
     public void abort() {
+        terminated.set(true);
         Session session = this.session;
         if (session != null) {
-            try {
-                session.disconnect();
-            } catch (IOException | RuntimeException e) {
-                logger.debug("WebSocket disconnect failed: {}", e.getMessage());
-            }
+            disconnectQuietly(session);
         }
         notifyClosed("aborted locally");
     }
@@ -116,6 +126,19 @@ public class JettyMooTransport implements MooTransport, WebSocketListener {
     @Override
     public void onWebSocketConnect(@Nullable Session session) {
         this.session = session;
+        // a session can complete the upgrade after the owner has already given up on this transport (e.g. a
+        // connect timeout); left alone it would sit open with nobody to ever close it
+        if (session != null && terminated.get()) {
+            disconnectQuietly(session);
+        }
+    }
+
+    private void disconnectQuietly(Session session) {
+        try {
+            session.disconnect();
+        } catch (IOException | RuntimeException e) {
+            logger.debug("WebSocket disconnect failed: {}", e.getMessage());
+        }
     }
 
     @Override
