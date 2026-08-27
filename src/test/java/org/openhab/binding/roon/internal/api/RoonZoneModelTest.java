@@ -1,0 +1,187 @@
+/**
+ * Copyright (c) 2010-2026 Contributors to the openHAB project
+ *
+ * See the NOTICE file(s) distributed with this work for additional
+ * information.
+ *
+ * This program and the accompanying materials are made available under the
+ * terms of the Eclipse Public License 2.0 which is available at
+ * http://www.eclipse.org/legal/epl-2.0
+ *
+ * SPDX-License-Identifier: EPL-2.0
+ */
+package org.openhab.binding.roon.internal.api;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import org.eclipse.jdt.annotation.NonNullByDefault;
+import org.junit.jupiter.api.Test;
+
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+
+/**
+ * Tests for the transport model parsing. The fixture shapes mirror what the live core (Roon 2.71) actually
+ * sends, with sanitized values: a stopped zone without {@code now_playing}, a playing zone with the three-line
+ * rendering, a {@code db}-scaled volume, and fixed-volume outputs without a volume object.
+ *
+ * @author Fohdeesha - Initial contribution
+ */
+@NonNullByDefault
+public class RoonZoneModelTest {
+
+    private static JsonObject json(String text) {
+        return JsonParser.parseString(text).getAsJsonObject();
+    }
+
+    @Test
+    public void parsesAPlayingZoneAsObservedLive() {
+        RoonZone zone = RoonZone.fromJson(json("""
+                {"zone_id":"1601aa","display_name":"Bedroom","outputs":[
+                  {"output_id":"1701aa","zone_id":"1601aa","display_name":"Bedroom",
+                   "volume":{"type":"db","min":-80,"max":0,"value":-6,"step":1,"is_muted":false,
+                             "hard_limit_min":-80,"hard_limit_max":0,"soft_limit":0}}],
+                 "state":"playing","queue_time_remaining":56,
+                 "settings":{"loop":"disabled","shuffle":false,"auto_radio":true},
+                 "now_playing":{"seek_position":89,"length":145,
+                   "one_line":{"line1":"Acid Rain - Some Artist"},
+                   "two_line":{"line1":"Acid Rain","line2":"Some Artist"},
+                   "three_line":{"line1":"Acid Rain","line2":"Some Artist","line3":"Some Album"},
+                   "image_key":"4c2b6b3dc8144fc94e352ab495919299"}}
+                """));
+        assertNotNull(zone);
+        assertEquals("1601aa", zone.getZoneId());
+        assertEquals("Bedroom", zone.getDisplayName());
+        assertEquals("playing", zone.getState());
+        assertTrue(zone.isPlaying());
+        assertEquals(Long.valueOf(56), zone.getQueueTimeRemainingSeconds());
+
+        RoonNowPlaying nowPlaying = zone.getNowPlaying();
+        assertNotNull(nowPlaying);
+        assertEquals("Acid Rain", nowPlaying.getTitle());
+        assertEquals("Some Artist", nowPlaying.getArtist());
+        assertEquals("Some Album", nowPlaying.getAlbum());
+        assertEquals(Long.valueOf(145), nowPlaying.getLengthSeconds());
+        assertEquals(Long.valueOf(89), nowPlaying.getSeekPositionSeconds());
+        assertEquals("4c2b6b3dc8144fc94e352ab495919299", nowPlaying.getImageKey());
+
+        RoonZoneSettings settings = zone.getSettings();
+        assertNotNull(settings);
+        assertEquals(RoonZoneSettings.LOOP_DISABLED, settings.getLoop());
+        assertFalse(settings.isShuffle());
+        assertTrue(settings.isAutoRadio());
+
+        assertEquals(1, zone.getOutputs().size());
+        RoonOutput output = zone.getOutputs().get(0);
+        assertEquals("1701aa", output.getOutputId());
+        assertEquals("1601aa", output.getZoneId());
+        RoonVolume volume = output.getVolume();
+        assertNotNull(volume);
+        assertEquals("db", volume.getType());
+        assertFalse(volume.isMuted());
+    }
+
+    @Test
+    public void aStoppedZoneHasNoNowPlaying() {
+        RoonZone zone = RoonZone.fromJson(json("""
+                {"zone_id":"1601bb","display_name":"Game Room","state":"stopped","queue_time_remaining":0,
+                 "outputs":[{"output_id":"1701bb","zone_id":"1601bb","display_name":"Game Room"}],
+                 "settings":{"loop":"disabled","shuffle":false,"auto_radio":true}}
+                """));
+        assertNotNull(zone);
+        assertNull(zone.getNowPlaying());
+        assertFalse(zone.isPlaying());
+        RoonOutput output = zone.getOutputs().get(0);
+        assertNull(output.getVolume(), "a fixed-volume output carries no volume object");
+    }
+
+    @Test
+    public void titleFallsBackToShorterRenderingsWhenLinesAreMissing() {
+        // the zone_added race can deliver sparse now_playing objects; take what is there
+        RoonZone zone = RoonZone.fromJson(json("""
+                {"zone_id":"1601cc","state":"loading",
+                 "now_playing":{"one_line":{"line1":"Radio Stream"}}}
+                """));
+        assertNotNull(zone);
+        assertTrue(zone.isPlaying(), "loading counts as playing");
+        RoonNowPlaying nowPlaying = zone.getNowPlaying();
+        assertNotNull(nowPlaying);
+        assertEquals("Radio Stream", nowPlaying.getTitle());
+        assertNull(nowPlaying.getArtist());
+        assertNull(nowPlaying.getAlbum());
+        assertNull(nowPlaying.getLengthSeconds(), "live radio has no length");
+    }
+
+    @Test
+    public void zoneWithoutAnIdIsRejected() {
+        assertNull(RoonZone.fromJson(json("{\"display_name\":\"nameless\"}")));
+        assertNull(RoonOutput.fromJson(json("{\"display_name\":\"nameless\"}")));
+    }
+
+    @Test
+    public void malformedFieldShapesAreToleratedFieldByField() {
+        RoonZone zone = RoonZone.fromJson(json("""
+                {"zone_id":"1601dd","display_name":42,"state":["odd"],"outputs":"not-an-array",
+                 "now_playing":"not-an-object","settings":{"loop":7,"shuffle":"yes"},
+                 "queue_time_remaining":"soon"}
+                """));
+        assertNotNull(zone);
+        assertEquals("42", zone.getDisplayName(), "a primitive is read as its string rendering");
+        assertNull(zone.getState());
+        assertTrue(zone.getOutputs().isEmpty());
+        assertNull(zone.getNowPlaying());
+        assertNull(zone.getQueueTimeRemainingSeconds());
+        RoonZoneSettings settings = zone.getSettings();
+        assertNotNull(settings);
+        assertFalse(settings.isShuffle());
+    }
+
+    @Test
+    public void seekPatchReplacesOnlyTheTickingFields() {
+        RoonZone zone = RoonZone.fromJson(json("""
+                {"zone_id":"1601aa","state":"playing","queue_time_remaining":56,
+                 "now_playing":{"seek_position":89,"length":145,
+                   "three_line":{"line1":"Track","line2":"Artist","line3":"Album"}}}
+                """));
+        assertNotNull(zone);
+        RoonZone patched = zone.withSeek(90L, 55L);
+        RoonNowPlaying nowPlaying = patched.getNowPlaying();
+        assertNotNull(nowPlaying);
+        assertEquals(Long.valueOf(90), nowPlaying.getSeekPositionSeconds());
+        assertEquals(Long.valueOf(55), patched.getQueueTimeRemainingSeconds());
+        assertEquals("Track", nowPlaying.getTitle(), "everything else stays");
+        assertEquals(Long.valueOf(145), nowPlaying.getLengthSeconds());
+
+        RoonZone partiallyPatched = zone.withSeek(null, null);
+        RoonNowPlaying unchanged = partiallyPatched.getNowPlaying();
+        assertNotNull(unchanged);
+        assertEquals(Long.valueOf(89), unchanged.getSeekPositionSeconds(),
+                "an absent patch field keeps the current value");
+        assertEquals(Long.valueOf(56), partiallyPatched.getQueueTimeRemainingSeconds());
+    }
+
+    @Test
+    public void volumePercentMapsTheNativeScale() {
+        RoonVolume db = RoonVolume
+                .fromJson(json("{\"type\":\"db\",\"min\":-80,\"max\":0,\"value\":-6,\"step\":1,\"is_muted\":false}"));
+        assertEquals(Integer.valueOf(93), db.asPercent(), "-6 in -80..0 is 92.5%, rounded half up");
+
+        RoonVolume number = RoonVolume
+                .fromJson(json("{\"type\":\"number\",\"min\":0,\"max\":100,\"value\":37.4,\"is_muted\":true}"));
+        assertEquals(Integer.valueOf(37), number.asPercent(), "fractional values arrive and are rounded");
+        assertTrue(number.isMuted());
+
+        RoonVolume incremental = RoonVolume.fromJson(json("{\"type\":\"incremental\"}"));
+        assertNull(incremental.asPercent(), "an incremental control has no absolute value to map");
+
+        RoonVolume degenerate = RoonVolume.fromJson(json("{\"type\":\"number\",\"min\":5,\"max\":5,\"value\":5}"));
+        assertNull(degenerate.asPercent(), "an empty range cannot be mapped");
+
+        RoonVolume outOfRange = RoonVolume.fromJson(json("{\"type\":\"number\",\"min\":0,\"max\":100,\"value\":140}"));
+        assertEquals(Integer.valueOf(100), outOfRange.asPercent(), "values outside the stated range are clamped");
+    }
+}
