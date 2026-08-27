@@ -50,6 +50,22 @@ public interface RoonSession {
      */
     void request(String service, String name, @Nullable JsonObject body, MooRpcCallback callback) throws IOException;
 
+    /**
+     * Opens a subscription: a {@code subscribe_<name>} exchange that stays open and streams
+     * {@code CONTINUE Subscribed} (the full initial state) followed by any number of {@code CONTINUE Changed}
+     * events. The session assigns the {@code subscription_key} that identifies the subscription to the core.
+     *
+     * @param service the target service, e.g. {@code com.roonlabs.transport:2}
+     * @param name the subscription name the service defines, e.g. {@code zones} — the wire endpoints
+     *            {@code subscribe_zones}/{@code unsubscribe_zones} are derived from it
+     * @param args extra arguments some subscriptions take, or {@code null} for none
+     * @param callback receives every response of the subscribe exchange
+     * @return a handle to end the subscription with
+     * @throws IOException if the session cannot send
+     */
+    RoonSubscription subscribe(String service, String name, @Nullable JsonObject args, MooRpcCallback callback)
+            throws IOException;
+
     /** Ends the session deliberately. Idempotent. */
     void close();
 }

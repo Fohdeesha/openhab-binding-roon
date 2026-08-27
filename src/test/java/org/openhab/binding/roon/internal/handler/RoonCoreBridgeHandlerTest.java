@@ -51,6 +51,7 @@ import org.openhab.binding.roon.internal.session.RoonSession;
 import org.openhab.binding.roon.internal.session.RoonSessionEndReason;
 import org.openhab.binding.roon.internal.session.RoonSessionListener;
 import org.openhab.binding.roon.internal.session.RoonSessionOpener;
+import org.openhab.binding.roon.internal.session.RoonSubscription;
 import org.openhab.binding.roon.internal.session.RoonTokenSource;
 import org.openhab.core.config.core.Configuration;
 import org.openhab.core.storage.Storage;
@@ -103,11 +104,21 @@ public class RoonCoreBridgeHandlerTest {
             this.listener = listener;
             this.session = session;
         }
+
+        /** The session this call opened; only success-path tests may ask for it. */
+        FakeSession openedSession() {
+            FakeSession session = this.session;
+            if (session == null) {
+                throw new IllegalStateException("this open call failed; it opened no session");
+            }
+            return session;
+        }
     }
 
     private static class FakeSession implements RoonSession {
         volatile boolean closed;
         volatile boolean registered;
+        final List<String> subscriptions = new CopyOnWriteArrayList<>();
 
         @Override
         public @Nullable RoonCoreInfo getCoreInfo() {
@@ -126,6 +137,14 @@ public class RoonCoreBridgeHandlerTest {
 
         @Override
         public void request(String service, String name, @Nullable JsonObject body, MooRpcCallback callback) {
+        }
+
+        @Override
+        public RoonSubscription subscribe(String service, String name, @Nullable JsonObject args,
+                MooRpcCallback callback) {
+            subscriptions.add(service + "/" + name);
+            return () -> {
+            };
         }
 
         @Override
@@ -280,7 +299,7 @@ public class RoonCoreBridgeHandlerTest {
         call.listener.onRegistrationPending(coreInfo(), false);
         awaitStatus(ThingStatus.OFFLINE, ThingStatusDetail.CONFIGURATION_PENDING);
 
-        call.listener.onRegistered(registration(TOKEN));
+        call.listener.onRegistered(call.openedSession(), registration(TOKEN));
         awaitStatus(ThingStatus.ONLINE, null);
         assertEquals(TOKEN, tokenStorage.get(CORE_ID));
     }
@@ -328,14 +347,14 @@ public class RoonCoreBridgeHandlerTest {
     public void lostSessionReconnectsAndRecovers() throws Exception {
         createHandler(Map.of("host", "192.168.1.25")).initialize();
         OpenCall first = awaitOpen();
-        first.listener.onRegistered(registration(TOKEN));
+        first.listener.onRegistered(first.openedSession(), registration(TOKEN));
         awaitStatus(ThingStatus.ONLINE, null);
 
         first.listener.onEnded(RoonSessionEndReason.CONNECTION_LOST, "watchdog: no traffic for 31s");
         awaitStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR);
 
         OpenCall second = awaitOpen();
-        second.listener.onRegistered(registration(TOKEN));
+        second.listener.onRegistered(second.openedSession(), registration(TOKEN));
         awaitCondition("online again", () -> statuses.get(statuses.size() - 1).getStatus() == ThingStatus.ONLINE);
     }
 
@@ -357,7 +376,7 @@ public class RoonCoreBridgeHandlerTest {
         assertEquals(TOKEN, tokenStorage.get(CORE_ID));
 
         // a successful fresh registration stores the new token and re-arms the stored-token path
-        fresh.listener.onRegistered(registration("99999999-9999-9999-9999-999999999999"));
+        fresh.listener.onRegistered(fresh.openedSession(), registration("99999999-9999-9999-9999-999999999999"));
         awaitStatus(ThingStatus.ONLINE, null);
         assertEquals("99999999-9999-9999-9999-999999999999", tokenStorage.get(CORE_ID));
         awaitCondition("token used again", () -> fresh.tokenSource.tokenFor(CORE_ID) != null);
@@ -390,11 +409,11 @@ public class RoonCoreBridgeHandlerTest {
         OpenCall second = awaitOpen();
 
         // the old session speaks up late; nothing may happen
-        first.listener.onRegistered(registration(TOKEN));
+        first.listener.onRegistered(first.openedSession(), registration(TOKEN));
         assertNull(tokenStorage.get(CORE_ID));
         assertTrue(statuses.stream().noneMatch(info -> info.getStatus() == ThingStatus.ONLINE));
 
-        second.listener.onRegistered(registration(TOKEN));
+        second.listener.onRegistered(second.openedSession(), registration(TOKEN));
         awaitStatus(ThingStatus.ONLINE, null);
     }
 

@@ -28,11 +28,33 @@ public class RoonBindingConstants {
 
     // List of all Thing Type UIDs
     public static final ThingTypeUID THING_TYPE_CORE = new ThingTypeUID(BINDING_ID, "core");
+    public static final ThingTypeUID THING_TYPE_ZONE = new ThingTypeUID(BINDING_ID, "zone");
+    public static final ThingTypeUID THING_TYPE_OUTPUT = new ThingTypeUID(BINDING_ID, "output");
 
     // Bridge configuration parameter names, matching OH-INF/thing/thing-types.xml
     public static final String CONFIG_UNIQUE_ID = "uniqueId";
     public static final String CONFIG_HOST = "host";
     public static final String CONFIG_PORT = "port";
+
+    // Zone and output Thing configuration parameter names, matching OH-INF/thing/thing-types.xml
+    public static final String CONFIG_ZONE_ID = "zoneId";
+    public static final String CONFIG_OUTPUT_ID = "outputId";
+
+    // Channels of a zone Thing
+    public static final String CHANNEL_CONTROL = "control";
+    public static final String CHANNEL_STATE = "state";
+    public static final String CHANNEL_TITLE = "title";
+    public static final String CHANNEL_ARTIST = "artist";
+    public static final String CHANNEL_ALBUM = "album";
+    public static final String CHANNEL_DURATION = "duration";
+    public static final String CHANNEL_POSITION = "position";
+    public static final String CHANNEL_SHUFFLE = "shuffle";
+    public static final String CHANNEL_REPEAT = "repeat";
+    public static final String CHANNEL_ZONE_NAME = "zoneName";
+
+    // Channels of an output Thing
+    public static final String CHANNEL_VOLUME = "volume";
+    public static final String CHANNEL_MUTE = "mute";
 
     // Informational Thing properties maintained by discovery and the bridge handler
     public static final String PROPERTY_DISPLAY_NAME = "displayName";

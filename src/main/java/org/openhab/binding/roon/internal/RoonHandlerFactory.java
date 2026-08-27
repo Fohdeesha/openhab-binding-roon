@@ -18,6 +18,8 @@ import org.eclipse.jdt.annotation.NonNullByDefault;
 import org.eclipse.jdt.annotation.Nullable;
 import org.openhab.binding.roon.internal.discovery.SoodCoreLocator;
 import org.openhab.binding.roon.internal.handler.RoonCoreBridgeHandler;
+import org.openhab.binding.roon.internal.handler.RoonOutputHandler;
+import org.openhab.binding.roon.internal.handler.RoonZoneHandler;
 import org.openhab.binding.roon.internal.transport.JettyRoonSessionOpener;
 import org.openhab.core.io.net.http.WebSocketFactory;
 import org.openhab.core.storage.Storage;
@@ -43,7 +45,8 @@ import org.osgi.service.component.annotations.Reference;
 @Component(configurationPid = "binding.roon", service = ThingHandlerFactory.class)
 public class RoonHandlerFactory extends BaseThingHandlerFactory {
 
-    private static final Set<ThingTypeUID> SUPPORTED_THING_TYPES_UIDS = Set.of(RoonBindingConstants.THING_TYPE_CORE);
+    private static final Set<ThingTypeUID> SUPPORTED_THING_TYPES_UIDS = Set.of(RoonBindingConstants.THING_TYPE_CORE,
+            RoonBindingConstants.THING_TYPE_ZONE, RoonBindingConstants.THING_TYPE_OUTPUT);
 
     private final WebSocketFactory webSocketFactory;
     private final StorageService storageService;
@@ -66,6 +69,12 @@ public class RoonHandlerFactory extends BaseThingHandlerFactory {
                     getClass().getClassLoader());
             return new RoonCoreBridgeHandler(bridge, new JettyRoonSessionOpener(webSocketFactory, displayVersion()),
                     new SoodCoreLocator(), tokenStorage);
+        }
+        if (RoonBindingConstants.THING_TYPE_ZONE.equals(thing.getThingTypeUID())) {
+            return new RoonZoneHandler(thing);
+        }
+        if (RoonBindingConstants.THING_TYPE_OUTPUT.equals(thing.getThingTypeUID())) {
+            return new RoonOutputHandler(thing);
         }
         return null;
     }

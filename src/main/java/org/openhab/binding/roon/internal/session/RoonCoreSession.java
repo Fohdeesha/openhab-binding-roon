@@ -19,6 +19,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.LongSupplier;
 
 import org.eclipse.jdt.annotation.NonNullByDefault;
@@ -86,6 +87,8 @@ public final class RoonCoreSession implements RoonSession {
 
     private final MooRpcConnection rpc;
     private final AtomicBoolean ended = new AtomicBoolean();
+    // each side numbers its own subscriptions; the key only identifies the subscription to unsubscribe_* later
+    private final AtomicInteger subscriptionKeys = new AtomicInteger();
 
     // until start() succeeds, the ended event is held back so that a failed open() reports through its
     // exception alone; an end that races start() is delivered when start() arms the session
@@ -227,6 +230,21 @@ public final class RoonCoreSession implements RoonSession {
         rpc.sendRequest(service, name, body, callback);
     }
 
+    /**
+     * Opens a subscription: a {@code subscribe_<name>} exchange that stays open and streams
+     * {@code CONTINUE Subscribed} followed by {@code CONTINUE Changed} events. See
+     * {@link RoonSession#subscribe}.
+     */
+    @Override
+    public RoonSubscription subscribe(String service, String name, @Nullable JsonObject args, MooRpcCallback callback)
+            throws IOException {
+        int key = subscriptionKeys.getAndIncrement();
+        JsonObject body = args == null ? new JsonObject() : args.deepCopy();
+        body.addProperty("subscription_key", key);
+        rpc.sendRequest(service, "subscribe_" + name, body, callback);
+        return new Subscription(service, name, key);
+    }
+
     /** Ends the session deliberately. Idempotent; {@code onEnded(LOCAL_CLOSE, ...)} fires if not already over. */
     @Override
     public void close() {
@@ -350,7 +368,7 @@ public final class RoonCoreSession implements RoonSession {
                 stringField(body, "extension_host"));
         registered = true;
         logger.debug("Registered at core {}", info);
-        notifyListener(() -> listener.onRegistered(registration));
+        notifyListener(() -> listener.onRegistered(this, registration));
     }
 
     // package-private so tests can tick deterministically with an injected clock
@@ -427,5 +445,49 @@ public final class RoonCoreSession implements RoonSession {
     private static @Nullable String stringField(JsonObject object, String name) {
         JsonElement element = object.get(name);
         return element != null && element.isJsonPrimitive() ? element.getAsString() : null;
+    }
+
+    /**
+     * One subscription's handle. Unsubscribing is best-effort: the stream also dies with the session, so once
+     * sending fails or the session is over there is nothing left to do.
+     *
+     * @author Fohdeesha - Initial contribution
+     */
+    private final class Subscription implements RoonSubscription {
+
+        private final String service;
+        private final String name;
+        private final int key;
+        private final AtomicBoolean unsubscribed = new AtomicBoolean();
+
+        Subscription(String service, String name, int key) {
+            this.service = service;
+            this.name = name;
+            this.key = key;
+        }
+
+        @Override
+        public void unsubscribe() {
+            if (!unsubscribed.compareAndSet(false, true) || ended.get()) {
+                return;
+            }
+            JsonObject body = new JsonObject();
+            body.addProperty("subscription_key", key);
+            try {
+                rpc.sendRequest(service, "unsubscribe_" + name, body, new MooRpcCallback() {
+                    @Override
+                    public void onResponse(MooRpcResponse response) {
+                        logger.debug("Unsubscribed from {}/{}: {}", service, name, response.getName());
+                    }
+
+                    @Override
+                    public void onConnectionLost() {
+                        // the subscription died with the connection, which is all unsubscribing wanted
+                    }
+                });
+            } catch (IOException e) {
+                logger.debug("Unsubscribing from {}/{} failed: {}", service, name, e.getMessage());
+            }
+        }
     }
 }

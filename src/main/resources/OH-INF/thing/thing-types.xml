@@ -32,4 +32,123 @@
 			</parameter>
 		</config-description>
 	</bridge-type>
+
+	<thing-type id="zone">
+		<supported-bridge-type-refs>
+			<bridge-type-ref id="core"/>
+		</supported-bridge-type-refs>
+
+		<label>Roon Zone</label>
+		<description>A playback zone: one or more outputs playing the same thing. Grouping outputs in Roon forms a new
+			zone, so
+			a grouped zone's id — and the Thing bound to it — lasts only as long as that grouping.</description>
+
+		<channels>
+			<channel id="control" typeId="system.media-control"/>
+			<channel id="state" typeId="zone-state"/>
+			<channel id="title" typeId="system.media-title"/>
+			<channel id="artist" typeId="system.media-artist"/>
+			<channel id="album" typeId="album"/>
+			<channel id="duration" typeId="duration"/>
+			<channel id="position" typeId="position"/>
+			<channel id="shuffle" typeId="shuffle"/>
+			<channel id="repeat" typeId="repeat"/>
+			<channel id="zoneName" typeId="zone-name"/>
+		</channels>
+
+		<representation-property>zoneId</representation-property>
+
+		<config-description>
+			<parameter name="zoneId" type="text" required="true">
+				<label>Zone ID</label>
+				<description>Id of the zone on the Roon Core. Filled by discovery.</description>
+			</parameter>
+		</config-description>
+	</thing-type>
+
+	<thing-type id="output">
+		<supported-bridge-type-refs>
+			<bridge-type-ref id="core"/>
+		</supported-bridge-type-refs>
+
+		<label>Roon Output</label>
+		<description>An audio output device. Outputs are the durable endpoints: an output keeps its identity however
+			zones are
+			grouped and regrouped around it.</description>
+
+		<channels>
+			<channel id="volume" typeId="system.volume"/>
+			<channel id="mute" typeId="system.mute"/>
+		</channels>
+
+		<representation-property>outputId</representation-property>
+
+		<config-description>
+			<parameter name="outputId" type="text" required="true">
+				<label>Output ID</label>
+				<description>Id of the output on the Roon Core. Filled by discovery.</description>
+			</parameter>
+		</config-description>
+	</thing-type>
+
+	<channel-type id="zone-state">
+		<item-type>String</item-type>
+		<label>Playback State</label>
+		<description>The zone's playback state as Roon reports it.</description>
+		<state readOnly="true">
+			<options>
+				<option value="playing">playing</option>
+				<option value="loading">loading</option>
+				<option value="paused">paused</option>
+				<option value="stopped">stopped</option>
+			</options>
+		</state>
+	</channel-type>
+
+	<channel-type id="album">
+		<item-type>String</item-type>
+		<label>Album</label>
+		<description>Album of the current track.</description>
+		<state readOnly="true"/>
+	</channel-type>
+
+	<channel-type id="duration">
+		<item-type>Number:Time</item-type>
+		<label>Track Duration</label>
+		<description>Length of the current track.</description>
+		<state readOnly="true" pattern="%.0f %unit%"/>
+	</channel-type>
+
+	<channel-type id="position">
+		<item-type>Number:Time</item-type>
+		<label>Track Position</label>
+		<description>Playback position within the current track.</description>
+		<state readOnly="true" pattern="%.0f %unit%"/>
+	</channel-type>
+
+	<channel-type id="shuffle">
+		<item-type>Switch</item-type>
+		<label>Shuffle</label>
+		<description>Whether the zone plays its queue in random order.</description>
+	</channel-type>
+
+	<channel-type id="repeat">
+		<item-type>String</item-type>
+		<label>Repeat</label>
+		<description>The zone's repeat mode.</description>
+		<state>
+			<options>
+				<option value="disabled">disabled</option>
+				<option value="loop">loop</option>
+				<option value="loop_one">loop one</option>
+			</options>
+		</state>
+	</channel-type>
+
+	<channel-type id="zone-name" advanced="true">
+		<item-type>String</item-type>
+		<label>Zone Name</label>
+		<description>The zone's display name in Roon.</description>
+		<state readOnly="true"/>
+	</channel-type>
 </thing:thing-descriptions>

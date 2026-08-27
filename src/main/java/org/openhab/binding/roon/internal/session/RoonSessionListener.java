@@ -38,9 +38,11 @@ public interface RoonSessionListener {
      * The core has (re-)registered this extension. May fire more than once per session; persist the token every
      * time.
      *
+     * @param session the session that registered, ready for requests and subscriptions — passed so that the
+     *            listener never has to correlate the event with a session reference it stored elsewhere
      * @param registration the registration content
      */
-    void onRegistered(RoonRegistration registration);
+    void onRegistered(RoonSession session, RoonRegistration registration);
 
     /**
      * The session is over. Fires exactly once, whatever the cause, including local close.

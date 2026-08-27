@@ -14,6 +14,8 @@ package org.openhab.binding.roon.internal.handler;
 
 import java.io.IOException;
 import java.time.Duration;
+import java.util.Collection;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -21,7 +23,9 @@ import java.util.concurrent.TimeUnit;
 import org.eclipse.jdt.annotation.NonNullByDefault;
 import org.eclipse.jdt.annotation.Nullable;
 import org.openhab.binding.roon.internal.RoonBindingConstants;
+import org.openhab.binding.roon.internal.api.RoonTransport;
 import org.openhab.binding.roon.internal.discovery.RoonCoreLocator;
+import org.openhab.binding.roon.internal.discovery.RoonZoneDiscoveryService;
 import org.openhab.binding.roon.internal.protocol.sood.DiscoveredCore;
 import org.openhab.binding.roon.internal.session.RoonCoreInfo;
 import org.openhab.binding.roon.internal.session.RoonRegistration;
@@ -35,6 +39,7 @@ import org.openhab.core.thing.ChannelUID;
 import org.openhab.core.thing.ThingStatus;
 import org.openhab.core.thing.ThingStatusDetail;
 import org.openhab.core.thing.binding.BaseBridgeHandler;
+import org.openhab.core.thing.binding.ThingHandlerService;
 import org.openhab.core.types.Command;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -69,6 +74,8 @@ public class RoonCoreBridgeHandler extends BaseBridgeHandler {
     private final RoonSessionOpener opener;
     private final RoonCoreLocator locator;
     private final Storage<String> tokenStorage;
+    /** Mirrors the registered session's zones and outputs; zone/output handlers and discovery feed off it. */
+    private final RoonTransport transport = new RoonTransport();
 
     /** Reconnect delays; the last value repeats. Not final so that tests can shrink the waits. */
     long[] backoffSeconds = { 1, 2, 5, 10, 30, 60 };
@@ -129,7 +136,13 @@ public class RoonCoreBridgeHandler extends BaseBridgeHandler {
         if (sessionToClose != null) {
             sessionToClose.close();
         }
+        transport.detach();
         opener.dispose();
+    }
+
+    @Override
+    public Collection<Class<? extends ThingHandlerService>> getServices() {
+        return List.of(RoonZoneDiscoveryService.class);
     }
 
     @Override
@@ -153,6 +166,14 @@ public class RoonCoreBridgeHandler extends BaseBridgeHandler {
             RoonSession session = this.session;
             return session != null && session.isRegistered() ? session : null;
         }
+    }
+
+    /**
+     * Returns the mirror of the core's zones and outputs. The same instance for the handler's whole life:
+     * consumers register their listeners once and see the state stream back in after every reconnect.
+     */
+    public RoonTransport getTransport() {
+        return transport;
     }
 
     private void scheduleConnect(long delaySeconds) {
@@ -286,6 +307,10 @@ public class RoonCoreBridgeHandler extends BaseBridgeHandler {
                 session = null;
             }
         }
+        if (current) {
+            // the session's zones and outputs went with it; serving them stale is the classic reference bug
+            transport.detach();
+        }
         if (!current || reason == RoonSessionEndReason.LOCAL_CLOSE) {
             return;
         }
@@ -370,7 +395,7 @@ public class RoonCoreBridgeHandler extends BaseBridgeHandler {
         }
 
         @Override
-        public void onRegistered(RoonRegistration registration) {
+        public void onRegistered(RoonSession registeredSession, RoonRegistration registration) {
             if (!isCurrentGeneration(generation)) {
                 return;
             }
@@ -387,6 +412,9 @@ public class RoonCoreBridgeHandler extends BaseBridgeHandler {
             }
             updateCoreProperties(registration.getCoreInfo(), address);
             logger.debug("Registered with core {} at {}", registration.getCoreInfo(), address);
+            // subscriptions do not survive a reconnect, so the mirror re-subscribes on every registration;
+            // on a repeat Registered of the same session, attach is a no-op
+            transport.attach(registeredSession);
             updateStatus(ThingStatus.ONLINE);
         }
 
