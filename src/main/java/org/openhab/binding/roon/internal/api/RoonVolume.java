@@ -96,6 +96,33 @@ public final class RoonVolume {
         return (int) Math.max(0, Math.min(100, percent));
     }
 
+    /**
+     * Maps a 0..100 percentage onto the output's native scale — the value an absolute volume change takes.
+     * A device stepping in whole numbers gets a whole number; fractional-stepped devices take the exact
+     * scaled value, which the core snaps to its grid.
+     *
+     * @param percent the level as a percentage; values outside 0..100 are clamped
+     * @return the native value, integral whenever its wire rendering should be, or {@code null} when the
+     *         scale has no range to map onto — an {@code incremental} control takes only steps
+     */
+    public @Nullable Number nativeForPercent(double percent) {
+        Double min = this.min;
+        Double max = this.max;
+        if (min == null || max == null || max <= min) {
+            return null;
+        }
+        double value = min + Math.max(0.0, Math.min(100.0, percent)) * (max - min) / 100.0;
+        Double step = this.step;
+        if (step == null || step.doubleValue() == Math.rint(step.doubleValue())) {
+            // whole-number rounding must not step past a fractional device bound
+            value = Math.max(min, Math.min(max, Math.round(value)));
+        }
+        if (value == Math.rint(value)) {
+            return (long) value;
+        }
+        return value;
+    }
+
     @Override
     public String toString() {
         return "RoonVolume [type=" + type + ", value=" + value + " (" + min + ".." + max + "), muted=" + muted + "]";

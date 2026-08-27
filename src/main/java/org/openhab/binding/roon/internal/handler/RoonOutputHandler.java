@@ -20,6 +20,7 @@ import org.openhab.binding.roon.internal.api.RoonTransport;
 import org.openhab.binding.roon.internal.api.RoonTransportListener;
 import org.openhab.binding.roon.internal.api.RoonVolume;
 import org.openhab.binding.roon.internal.api.RoonZone;
+import org.openhab.core.library.types.IncreaseDecreaseType;
 import org.openhab.core.library.types.OnOffType;
 import org.openhab.core.library.types.PercentType;
 import org.openhab.core.thing.Bridge;
@@ -41,9 +42,13 @@ import org.slf4j.LoggerFactory;
  *
  * <p>
  * Like the zone handler, it holds no connection — it listens on the Bridge's {@link RoonTransport} for its
- * output and stays registered across reconnects. Commands toward the output are a later step; today only
- * {@code REFRESH} is served, from the mirror. A fixed-volume output has no volume control at all and shows
- * both channels as undefined.
+ * output and stays registered across reconnects, and commands are handed to the mirror to send, their effect
+ * confirmed by the outputs stream rather than echoed locally. A volume percentage physically needs the
+ * output's scale to be computed, so it is the one command refused locally when there is none — a fixed-volume
+ * output has no volume control at all and shows both channels as undefined, an {@code incremental} one has no
+ * absolute scale. Everything else goes out as commanded — the core is the authority on what an output can do,
+ * and answers {@code Success} even for a mute it ignores (observed live on a fixed-volume output), which is
+ * why such a command re-renders the true state afterwards.
  *
  * @author Fohdeesha - Initial contribution
  */
@@ -94,8 +99,75 @@ public class RoonOutputHandler extends BaseThingHandler implements RoonTransport
             refresh();
             return;
         }
-        logger.debug("Ignoring command {} on {}: sending commands to the output is not implemented yet", command,
-                channelUID);
+        RoonTransport transport = this.transport;
+        String outputId = this.outputId;
+        if (transport == null || outputId == null) {
+            logger.debug("Ignoring command {} on {}: no Roon Core Bridge", command, channelUID);
+            return;
+        }
+        switch (channelUID.getId()) {
+            case RoonBindingConstants.CHANNEL_VOLUME:
+                handleVolumeCommand(transport, outputId, channelUID, command);
+                break;
+            case RoonBindingConstants.CHANNEL_MUTE:
+                if (command instanceof OnOffType onOff) {
+                    transport.setMute(outputId, onOff == OnOffType.ON);
+                    RoonOutput output = transport.getOutput(outputId);
+                    if (output != null && output.getVolume() == null) {
+                        // live-observed: the core answers Success yet ignores a mute on an output
+                        // without a volume control, so no event will correct the framework's
+                        // optimistic ON/OFF — put the true state back
+                        renderFromMirror();
+                    }
+                } else {
+                    logger.debug("Ignoring command {} on {}: not a mute command", command, channelUID);
+                }
+                break;
+            default:
+                logger.debug("Ignoring command {} on {}: the channel takes no commands", command, channelUID);
+                break;
+        }
+    }
+
+    private void handleVolumeCommand(RoonTransport transport, String outputId, ChannelUID channelUID, Command command) {
+        if (command instanceof PercentType percent) {
+            RoonOutput output = transport.getOutput(outputId);
+            RoonVolume volume = output == null ? null : output.getVolume();
+            Number value = volume == null ? null : volume.nativeForPercent(percent.doubleValue());
+            if (value == null) {
+                logger.warn("Ignoring volume {} on {}: the output has no absolute volume scale", percent, channelUID);
+                // the framework has optimistically shown the commanded percent; put the real state back,
+                // since no output event will arrive to do it
+                renderFromMirror();
+                return;
+            }
+            transport.setVolume(outputId, value);
+        } else if (command instanceof IncreaseDecreaseType increaseDecrease) {
+            // one native device step, what Roon's own volume arrows do — and the only change an
+            // incremental control understands
+            transport.stepVolume(outputId, increaseDecrease == IncreaseDecreaseType.INCREASE ? 1 : -1);
+        } else if (command instanceof OnOffType onOff) {
+            // dimmer items send ON/OFF too; the safe media mapping is the mute switch, never 0/100 volume
+            transport.setMute(outputId, onOff == OnOffType.OFF);
+            // the framework has optimistically shown 0/100; the level did not change, so put it back —
+            // the outputs stream corrects only the mute flag, and only when it actually changed
+            renderFromMirror();
+        } else {
+            logger.debug("Ignoring command {} on {}: not a volume command", command, channelUID);
+        }
+    }
+
+    /** Re-renders the mirror's current state onto the channels, undoing an optimistic framework update. */
+    private void renderFromMirror() {
+        RoonTransport transport = this.transport;
+        String outputId = this.outputId;
+        if (transport == null || outputId == null) {
+            return;
+        }
+        RoonOutput output = transport.getOutput(outputId);
+        if (output != null) {
+            updateOutputChannels(output);
+        }
     }
 
     @Override

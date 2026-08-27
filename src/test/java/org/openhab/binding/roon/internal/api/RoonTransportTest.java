@@ -316,10 +316,48 @@ public class RoonTransportTest {
     }
 
     @Test
+    public void volumeCommandsSendTheDocumentedWireBodies() {
+        attached();
+        transport.setVolume("1701aa", Long.valueOf(-40));
+        FakeRoonSession.Requested absolute = session.onlyRequest();
+        assertEquals("com.roonlabs.transport:2", absolute.service());
+        assertEquals("change_volume", absolute.name());
+        JsonObject absoluteBody = absolute.body();
+        assertNotNull(absoluteBody);
+        // an integral native value renders as a JSON integer, the shape the references send
+        assertEquals("{\"output_id\":\"1701aa\",\"how\":\"absolute\",\"value\":-40}", absoluteBody.toString());
+
+        session.requests.clear();
+        transport.setVolume("1701aa", Double.valueOf(-50.5));
+        JsonObject fractionalBody = session.onlyRequest().body();
+        assertNotNull(fractionalBody);
+        assertEquals("{\"output_id\":\"1701aa\",\"how\":\"absolute\",\"value\":-50.5}", fractionalBody.toString());
+
+        session.requests.clear();
+        transport.stepVolume("1701aa", -1);
+        FakeRoonSession.Requested step = session.onlyRequest();
+        assertEquals("change_volume", step.name());
+        assertEquals(json("{\"output_id\":\"1701aa\",\"how\":\"relative_step\",\"value\":-1}"), step.body());
+
+        session.requests.clear();
+        transport.setMute("1701aa", true);
+        FakeRoonSession.Requested mute = session.onlyRequest();
+        assertEquals("mute", mute.name());
+        assertEquals(json("{\"output_id\":\"1701aa\",\"how\":\"mute\"}"), mute.body());
+
+        session.requests.clear();
+        transport.setMute("1701aa", false);
+        assertEquals(json("{\"output_id\":\"1701aa\",\"how\":\"unmute\"}"), session.onlyRequest().body());
+    }
+
+    @Test
     public void commandsWithoutASessionAreDropped() {
         transport.control("1601aa", RoonControl.PLAY);
         transport.seek("1601aa", 5);
         transport.setShuffle("1601aa", true);
+        transport.setVolume("1701aa", -40);
+        transport.stepVolume("1701aa", 1);
+        transport.setMute("1701aa", true);
         assertTrue(session.requests.isEmpty());
 
         attached();

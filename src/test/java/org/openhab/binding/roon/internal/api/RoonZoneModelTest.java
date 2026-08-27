@@ -184,4 +184,52 @@ public class RoonZoneModelTest {
         RoonVolume outOfRange = RoonVolume.fromJson(json("{\"type\":\"number\",\"min\":0,\"max\":100,\"value\":140}"));
         assertEquals(Integer.valueOf(100), outOfRange.asPercent(), "values outside the stated range are clamped");
     }
+
+    @Test
+    public void volumeNativeForPercentScalesOntoTheDeviceRange() {
+        // the live core's db output: -80..0 in whole-number steps
+        RoonVolume db = RoonVolume
+                .fromJson(json("{\"type\":\"db\",\"min\":-80,\"max\":0,\"value\":-6,\"step\":1,\"is_muted\":false}"));
+        assertEquals(Long.valueOf(-80), db.nativeForPercent(0));
+        assertEquals(Long.valueOf(-60), db.nativeForPercent(25));
+        assertEquals(Long.valueOf(-40), db.nativeForPercent(50));
+        assertEquals(Long.valueOf(0), db.nativeForPercent(100));
+        assertEquals(Long.valueOf(-79), db.nativeForPercent(1), "80 whole steps against 101 percent points round");
+
+        // number scales are not always 0..100: a 1..99 device appears in the first-party documentation
+        RoonVolume offsetNumber = RoonVolume
+                .fromJson(json("{\"type\":\"number\",\"min\":1,\"max\":99,\"value\":65,\"step\":1}"));
+        assertEquals(Long.valueOf(1), offsetNumber.nativeForPercent(0));
+        assertEquals(Long.valueOf(99), offsetNumber.nativeForPercent(100));
+
+        // a fractional-step device takes the exact scaled value; the core snaps it to its own grid
+        RoonVolume halfStepped = RoonVolume
+                .fromJson(json("{\"type\":\"number\",\"min\":0,\"max\":100,\"value\":50,\"step\":0.5}"));
+        assertEquals(Double.valueOf(37.5), halfStepped.nativeForPercent(37.5));
+        RoonVolume halfDb = RoonVolume
+                .fromJson(json("{\"type\":\"db\",\"min\":-80,\"max\":0,\"value\":-50.5,\"step\":0.5}"));
+        Number halfDbValue = halfDb.nativeForPercent(37);
+        assertNotNull(halfDbValue);
+        assertTrue(halfDbValue instanceof Double, "no whole-number rounding on a fractional-step device");
+        assertEquals(-50.4, halfDbValue.doubleValue(), 1e-9);
+
+        // an unstated step is treated as whole-numbered, the overwhelmingly common device shape
+        RoonVolume stepless = RoonVolume.fromJson(json("{\"type\":\"number\",\"min\":0,\"max\":100,\"value\":37}"));
+        assertEquals(Long.valueOf(42), stepless.nativeForPercent(41.7));
+
+        // whole-number rounding must never leave the device's stated bounds
+        RoonVolume fractionalBound = RoonVolume
+                .fromJson(json("{\"type\":\"db\",\"min\":-80,\"max\":-0.5,\"value\":-6,\"step\":1}"));
+        assertEquals(Double.valueOf(-0.5), fractionalBound.nativeForPercent(100));
+
+        RoonVolume incremental = RoonVolume.fromJson(json("{\"type\":\"incremental\"}"));
+        assertNull(incremental.nativeForPercent(50), "an incremental control has no absolute scale");
+
+        RoonVolume degenerate = RoonVolume.fromJson(json("{\"type\":\"number\",\"min\":5,\"max\":5,\"value\":5}"));
+        assertNull(degenerate.nativeForPercent(50), "an empty range cannot be mapped");
+
+        // callers hand in 0..100, but out-of-range input clamps rather than extrapolates
+        assertEquals(Long.valueOf(0), db.nativeForPercent(120));
+        assertEquals(Long.valueOf(-80), db.nativeForPercent(-5));
+    }
 }

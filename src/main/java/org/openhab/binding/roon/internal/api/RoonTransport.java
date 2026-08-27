@@ -56,9 +56,10 @@ import com.google.gson.JsonObject;
  * extends the protocol.
  *
  * <p>
- * Commands toward the core ({@link #control}, {@link #seek}, the settings setters) ride on the same attached
- * session. They are asynchronous fire-and-forget: the effect of a granted command streams back through the
- * subscriptions — the core confirms every change there within milliseconds, so nothing is echoed locally — and
+ * Commands toward the core ({@link #control}, {@link #seek}, the settings, volume and mute setters) ride on
+ * the same attached session. They are asynchronous fire-and-forget: the effect of a granted command streams
+ * back through the subscriptions — the core confirms every change there within milliseconds, so nothing is
+ * echoed locally — and
  * a refusal is logged, because there is no caller to report it to by the time it arrives. While no session is
  * attached commands are dropped with a log line; the Things sit OFFLINE then anyway.
  *
@@ -232,6 +233,50 @@ public final class RoonTransport {
         body.addProperty("zone_or_output_id", zoneOrOutputId);
         body.addProperty("loop", loop);
         sendCommand("change_settings", body, "loop " + loop + " on zone " + zoneOrOutputId);
+    }
+
+    /**
+     * Sets an output's volume to an absolute value in the output's native scale — see
+     * {@link RoonVolume#nativeForPercent} for the mapping from a percentage.
+     *
+     * @param outputId the output to adjust
+     * @param value the target value in the output's native scale
+     */
+    public void setVolume(String outputId, Number value) {
+        JsonObject body = new JsonObject();
+        body.addProperty("output_id", outputId);
+        body.addProperty("how", "absolute");
+        body.addProperty("value", value);
+        sendCommand("change_volume", body, "volume " + value + " on output " + outputId);
+    }
+
+    /**
+     * Moves an output's volume by whole device steps — the only volume change an {@code incremental} control
+     * understands, and one native step ({@link RoonVolume#getStep}) each on the other scales.
+     *
+     * @param outputId the output to adjust
+     * @param steps how many steps to move; negative steps down
+     */
+    public void stepVolume(String outputId, int steps) {
+        JsonObject body = new JsonObject();
+        body.addProperty("output_id", outputId);
+        body.addProperty("how", "relative_step");
+        body.addProperty("value", steps);
+        sendCommand("change_volume", body, "volume step " + steps + " on output " + outputId);
+    }
+
+    /**
+     * Mutes or unmutes an output.
+     *
+     * @param outputId the output to adjust
+     * @param mute whether the output should be muted
+     */
+    public void setMute(String outputId, boolean mute) {
+        String how = mute ? "mute" : "unmute";
+        JsonObject body = new JsonObject();
+        body.addProperty("output_id", outputId);
+        body.addProperty("how", how);
+        sendCommand("mute", body, how + " on output " + outputId);
     }
 
     private void sendCommand(String endpoint, JsonObject body, String description) {
