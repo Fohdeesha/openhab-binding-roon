@@ -71,6 +71,30 @@ public class SoodCodecTest {
     }
 
     @Test
+    public void decodeCoreResponseAsObservedLive() throws SoodDecodeException {
+        // property set and wire order as captured from a live core (Roon 2.71 build 1683, 2026-08-26;
+        // identifying values replaced). The nil _tid is real: one of the core's two replies zeroes it, so
+        // the echo must never be relied upon.
+        byte[] packet = latin1(header('R') //
+                + chr(4) + "name" + chr(0) + chr(11) + "Living Room" //
+                + chr(15) + "display_version" + chr(0) + chr(28) + "2.71 (build 1683) production" //
+                + chr(9) + "unique_id" + chr(0) + chr(36) + "1b2d3f40-5566-7788-99aa-bbccddeeff00" //
+                + chr(10) + "service_id" + chr(0) + chr(36) + SoodProtocol.CORE_SERVICE_ID //
+                + chr(8) + "tcp_port" + chr(0) + chr(4) + "9150" //
+                + chr(9) + "http_port" + chr(0) + chr(4) + "9330" //
+                + chr(10) + "https_port" + chr(0) + chr(5) + "45091" //
+                + chr(4) + "_tid" + chr(0) + chr(36) + "00000000-0000-0000-0000-000000000000");
+        SoodMessage message = SoodCodec.decode(packet);
+        assertTrue(message.isResponse());
+        assertEquals(SoodProtocol.CORE_SERVICE_ID, message.getProperty(SoodProtocol.PROP_SERVICE_ID));
+        assertEquals("9330", message.getProperty(SoodProtocol.PROP_HTTP_PORT));
+        assertEquals("1b2d3f40-5566-7788-99aa-bbccddeeff00", message.getProperty(SoodProtocol.PROP_UNIQUE_ID));
+        assertEquals(List.of("name", "display_version", "unique_id", "service_id", "tcp_port", "http_port",
+                "https_port", "_tid"), List.copyOf(message.getProperties().keySet()));
+        assertArrayEquals(packet, SoodCodec.encode(message));
+    }
+
+    @Test
     public void nullValueAndEmptyValueAreDistinctStates() throws SoodDecodeException {
         // value length 0xFFFF is the null sentinel, 0x0000 an empty string; neither is followed by value bytes
         byte[] packet = latin1(header('R') //

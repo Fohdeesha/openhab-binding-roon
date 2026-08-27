@@ -205,6 +205,36 @@ public class MooCodecTest {
         assertEquals(2, decode("MOO/2 COMPLETE Success\nRequest-Id: 1\n\n").getVersion());
     }
 
+    // ---- frames as observed from a live core (Roon 2.71 build 1683, 2026-08-26; identifying values replaced)
+
+    @Test
+    public void decodeInfoResponseWithLiveHeaderOrder() throws MooDecodeException {
+        // the core writes Content-Type before Request-Id and Content-Length last; header order is free
+        String json = "{\"core_id\":\"1b2d3f40-5566-7788-99aa-bbccddeeff00\",\"display_name\":\"Living Room\","
+                + "\"display_version\":\"2.71 (build 1683) production\"}";
+        MooMessage message = decode("MOO/1 COMPLETE Success\nContent-Type: application/json\nRequest-Id: 0\n"
+                + "Content-Length: " + bytes(json).length + "\n\n" + json);
+        assertEquals(MooVerb.COMPLETE, message.getVerb());
+        assertEquals("Success", message.getName());
+        assertEquals(0, message.getRequestId());
+        assertTrue(message.hasJsonBody());
+        assertEquals(json, message.bodyAsUtf8());
+        assertTrue(message.getHeaders().isEmpty());
+    }
+
+    @Test
+    public void bodylessErrorResponsesMatchTheCoreByteForByte() throws MooDecodeException {
+        // an unauthenticated request to an unknown service earns Unauthorized, an unknown name on a known
+        // service InvalidRequest — both bodyless, and both re-encode to the exact bytes the core sent
+        for (String frame : List.of("MOO/1 COMPLETE Unauthorized\nRequest-Id: 1\n\n",
+                "MOO/1 COMPLETE InvalidRequest\nRequest-Id: 0\n\n")) {
+            MooMessage message = decode(frame);
+            assertEquals(MooVerb.COMPLETE, message.getVerb());
+            assertFalse(message.hasBody());
+            assertArrayEquals(bytes(frame), MooCodec.encode(message));
+        }
+    }
+
     // ---- round trips ----------------------------------------------------------------------------------------
 
     @Test
