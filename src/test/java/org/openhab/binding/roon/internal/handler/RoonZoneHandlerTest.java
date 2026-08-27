@@ -31,9 +31,12 @@ import org.openhab.binding.roon.internal.RoonBindingConstants;
 import org.openhab.binding.roon.internal.api.FakeRoonSession;
 import org.openhab.binding.roon.internal.api.RoonTransport;
 import org.openhab.core.config.core.Configuration;
+import org.openhab.core.library.types.DecimalType;
+import org.openhab.core.library.types.NextPreviousType;
 import org.openhab.core.library.types.OnOffType;
 import org.openhab.core.library.types.PlayPauseType;
 import org.openhab.core.library.types.QuantityType;
+import org.openhab.core.library.types.RewindFastforwardType;
 import org.openhab.core.library.types.StringType;
 import org.openhab.core.library.unit.Units;
 import org.openhab.core.thing.Bridge;
@@ -44,9 +47,13 @@ import org.openhab.core.thing.ThingStatusDetail;
 import org.openhab.core.thing.ThingStatusInfo;
 import org.openhab.core.thing.ThingUID;
 import org.openhab.core.thing.binding.ThingHandlerCallback;
+import org.openhab.core.types.Command;
 import org.openhab.core.types.RefreshType;
 import org.openhab.core.types.State;
 import org.openhab.core.types.UnDefType;
+
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 
 /**
  * Tests for {@link RoonZoneHandler}: the mapping of mirrored zone state onto channels and Thing status.
@@ -232,6 +239,151 @@ public class RoonZoneHandlerTest {
 
         handler.handleCommand(new ChannelUID(thingUID, RoonBindingConstants.CHANNEL_TITLE), RefreshType.REFRESH);
         assertEquals(new StringType("Track"), states.get(RoonBindingConstants.CHANNEL_TITLE));
+    }
+
+    // commands
+
+    private void command(String channel, Command command) {
+        handler.handleCommand(new ChannelUID(thingUID, channel), command);
+    }
+
+    /** Parses the expected wire body; JsonObject equality is member-wise, so key order plays no role. */
+    private static JsonObject json(String body) {
+        return JsonParser.parseString(body).getAsJsonObject();
+    }
+
+    private void assertOnlyRequest(String endpoint, String expectedBody) {
+        FakeRoonSession.Requested request = session.onlyRequest();
+        assertEquals("com.roonlabs.transport:2", request.service());
+        assertEquals(endpoint, request.name());
+        assertEquals(json(expectedBody), request.body());
+        session.requests.clear();
+    }
+
+    @Test
+    public void controlChannelCommandsMapToTheRoonVocabulary() {
+        streamPlayingZone();
+        handler.initialize();
+
+        command(RoonBindingConstants.CHANNEL_CONTROL, PlayPauseType.PLAY);
+        assertOnlyRequest("control", "{\"zone_or_output_id\":\"%s\",\"control\":\"play\"}".formatted(ZONE_ID));
+
+        command(RoonBindingConstants.CHANNEL_CONTROL, PlayPauseType.PAUSE);
+        assertOnlyRequest("control", "{\"zone_or_output_id\":\"%s\",\"control\":\"pause\"}".formatted(ZONE_ID));
+
+        command(RoonBindingConstants.CHANNEL_CONTROL, NextPreviousType.NEXT);
+        assertOnlyRequest("control", "{\"zone_or_output_id\":\"%s\",\"control\":\"next\"}".formatted(ZONE_ID));
+
+        command(RoonBindingConstants.CHANNEL_CONTROL, NextPreviousType.PREVIOUS);
+        assertOnlyRequest("control", "{\"zone_or_output_id\":\"%s\",\"control\":\"previous\"}".formatted(ZONE_ID));
+    }
+
+    @Test
+    public void rewindAndFastforwardBecomeRelativeSeeks() {
+        streamPlayingZone();
+        handler.initialize();
+
+        command(RoonBindingConstants.CHANNEL_CONTROL, RewindFastforwardType.REWIND);
+        assertOnlyRequest("seek",
+                "{\"zone_or_output_id\":\"%s\",\"how\":\"relative\",\"seconds\":-10}".formatted(ZONE_ID));
+
+        command(RoonBindingConstants.CHANNEL_CONTROL, RewindFastforwardType.FASTFORWARD);
+        assertOnlyRequest("seek",
+                "{\"zone_or_output_id\":\"%s\",\"how\":\"relative\",\"seconds\":10}".formatted(ZONE_ID));
+    }
+
+    @Test
+    public void positionCommandsSeekAbsolute() {
+        streamPlayingZone();
+        handler.initialize();
+
+        command(RoonBindingConstants.CHANNEL_POSITION, new QuantityType<>(90, Units.SECOND));
+        assertOnlyRequest("seek",
+                "{\"zone_or_output_id\":\"%s\",\"how\":\"absolute\",\"seconds\":90}".formatted(ZONE_ID));
+
+        // a time in another unit converts; a bare number means seconds
+        command(RoonBindingConstants.CHANNEL_POSITION, new QuantityType<>(1.5, Units.MINUTE));
+        assertOnlyRequest("seek",
+                "{\"zone_or_output_id\":\"%s\",\"how\":\"absolute\",\"seconds\":90}".formatted(ZONE_ID));
+
+        command(RoonBindingConstants.CHANNEL_POSITION, new DecimalType(42));
+        assertOnlyRequest("seek",
+                "{\"zone_or_output_id\":\"%s\",\"how\":\"absolute\",\"seconds\":42}".formatted(ZONE_ID));
+    }
+
+    @Test
+    public void aPositionCommandThatIsNoTimeIsIgnored() {
+        streamPlayingZone();
+        handler.initialize();
+
+        command(RoonBindingConstants.CHANNEL_POSITION, new QuantityType<>(5, Units.WATT));
+        command(RoonBindingConstants.CHANNEL_POSITION, new StringType("half past"));
+        assertTrue(session.requests.isEmpty());
+    }
+
+    @Test
+    public void shuffleCommandsSendTheFlag() {
+        streamPlayingZone();
+        handler.initialize();
+
+        command(RoonBindingConstants.CHANNEL_SHUFFLE, OnOffType.ON);
+        assertOnlyRequest("change_settings", "{\"zone_or_output_id\":\"%s\",\"shuffle\":true}".formatted(ZONE_ID));
+
+        command(RoonBindingConstants.CHANNEL_SHUFFLE, OnOffType.OFF);
+        assertOnlyRequest("change_settings", "{\"zone_or_output_id\":\"%s\",\"shuffle\":false}".formatted(ZONE_ID));
+    }
+
+    @Test
+    public void repeatCommandsSendTheModeAndRejectGarbage() {
+        streamPlayingZone();
+        handler.initialize();
+
+        command(RoonBindingConstants.CHANNEL_REPEAT, new StringType("loop_one"));
+        assertOnlyRequest("change_settings", "{\"zone_or_output_id\":\"%s\",\"loop\":\"loop_one\"}".formatted(ZONE_ID));
+
+        // "next" is not a state, but the wire accepts it as a command: it cycles the modes
+        command(RoonBindingConstants.CHANNEL_REPEAT, new StringType("next"));
+        assertOnlyRequest("change_settings", "{\"zone_or_output_id\":\"%s\",\"loop\":\"next\"}".formatted(ZONE_ID));
+
+        // an invalid mode sends nothing — and re-renders the real mode, because the framework has already
+        // optimistically shown the invalid value on the channel
+        states.clear();
+        command(RoonBindingConstants.CHANNEL_REPEAT, new StringType("backwards"));
+        assertTrue(session.requests.isEmpty());
+        assertEquals(new StringType("disabled"), states.get(RoonBindingConstants.CHANNEL_REPEAT));
+    }
+
+    @Test
+    public void stopChannelStopsOnOnOnly() {
+        streamPlayingZone();
+        handler.initialize();
+
+        command(RoonBindingConstants.CHANNEL_STOP, OnOffType.OFF);
+        assertTrue(session.requests.isEmpty());
+
+        command(RoonBindingConstants.CHANNEL_STOP, OnOffType.ON);
+        assertOnlyRequest("control", "{\"zone_or_output_id\":\"%s\",\"control\":\"stop\"}".formatted(ZONE_ID));
+    }
+
+    @Test
+    public void commandsOnStateOnlyChannelsSendNothing() {
+        streamPlayingZone();
+        handler.initialize();
+
+        command(RoonBindingConstants.CHANNEL_TITLE, new StringType("no"));
+        command(RoonBindingConstants.CHANNEL_STATE, new StringType("playing"));
+        command(RoonBindingConstants.CHANNEL_CONTROL, new StringType("play"));
+        command(RoonBindingConstants.CHANNEL_SHUFFLE, new StringType("yes"));
+        assertTrue(session.requests.isEmpty());
+    }
+
+    @Test
+    public void commandsWithoutABridgeAreDroppedQuietly() {
+        when(thing.getBridgeUID()).thenReturn(null);
+        handler.initialize();
+
+        command(RoonBindingConstants.CHANNEL_CONTROL, PlayPauseType.PLAY);
+        assertTrue(session.requests.isEmpty());
     }
 
     @Test

@@ -55,6 +55,13 @@ import com.google.gson.JsonObject;
  * carry bare id arrays. Unknown keys are logged and skipped, never fatal: they appear whenever a Roon release
  * extends the protocol.
  *
+ * <p>
+ * Commands toward the core ({@link #control}, {@link #seek}, the settings setters) ride on the same attached
+ * session. They are asynchronous fire-and-forget: the effect of a granted command streams back through the
+ * subscriptions — the core confirms every change there within milliseconds, so nothing is echoed locally — and
+ * a refusal is logged, because there is no caller to report it to by the time it arrives. While no session is
+ * attached commands are dropped with a log line; the Things sit OFFLINE then anyway.
+ *
  * @author Fohdeesha - Initial contribution
  */
 @NonNullByDefault
@@ -97,11 +104,10 @@ public final class RoonTransport {
      *
      * @param newSession the session to subscribe on
      */
-    @SuppressWarnings("PMD.CompareObjectsWithEquals") // identity is the semantic: same instance = same streams
     public void attach(RoonSession newSession) {
         boolean hadState;
         synchronized (lock) {
-            if (session == newSession) {
+            if (session == newSession) { // NOPMD — identity is the semantic: same instance = same streams
                 return;
             }
             hadState = session != null;
@@ -158,6 +164,109 @@ public final class RoonTransport {
         }
     }
 
+    /**
+     * Executes a transport control action on a zone or output.
+     *
+     * @param zoneOrOutputId the zone or output to control
+     * @param action the action
+     */
+    public void control(String zoneOrOutputId, RoonControl action) {
+        JsonObject body = new JsonObject();
+        body.addProperty("zone_or_output_id", zoneOrOutputId);
+        body.addProperty("control", action.getWireName());
+        sendCommand("control", body, action.getWireName() + " to zone " + zoneOrOutputId);
+    }
+
+    /**
+     * Seeks to a position within the now-playing media.
+     *
+     * @param zoneOrOutputId the zone or output to seek in
+     * @param seconds the target position, in seconds from the start
+     */
+    public void seek(String zoneOrOutputId, long seconds) {
+        sendSeek(zoneOrOutputId, "absolute", seconds);
+    }
+
+    /**
+     * Seeks by an offset from the current position within the now-playing media.
+     *
+     * @param zoneOrOutputId the zone or output to seek in
+     * @param seconds the offset in seconds; negative skips backward
+     */
+    public void seekRelative(String zoneOrOutputId, long seconds) {
+        sendSeek(zoneOrOutputId, "relative", seconds);
+    }
+
+    private void sendSeek(String zoneOrOutputId, String how, long seconds) {
+        JsonObject body = new JsonObject();
+        body.addProperty("zone_or_output_id", zoneOrOutputId);
+        body.addProperty("how", how);
+        body.addProperty("seconds", seconds);
+        sendCommand("seek", body, how + " seek to " + seconds + " s in zone " + zoneOrOutputId);
+    }
+
+    /**
+     * Turns shuffle on or off for a zone. The settings not sent keep their values — the endpoint changes
+     * exactly what the body carries.
+     *
+     * @param zoneOrOutputId the zone or output whose zone is adjusted
+     * @param shuffle whether to play the queue in random order
+     */
+    public void setShuffle(String zoneOrOutputId, boolean shuffle) {
+        JsonObject body = new JsonObject();
+        body.addProperty("zone_or_output_id", zoneOrOutputId);
+        body.addProperty("shuffle", shuffle);
+        sendCommand("change_settings", body, "shuffle " + shuffle + " on zone " + zoneOrOutputId);
+    }
+
+    /**
+     * Sets the loop mode of a zone. The settings not sent keep their values — the endpoint changes exactly
+     * what the body carries.
+     *
+     * @param zoneOrOutputId the zone or output whose zone is adjusted
+     * @param loop the wire vocabulary: {@code disabled}, {@code loop}, {@code loop_one}, or {@code next} to
+     *            cycle through them; the value is passed through as given
+     */
+    public void setLoop(String zoneOrOutputId, String loop) {
+        JsonObject body = new JsonObject();
+        body.addProperty("zone_or_output_id", zoneOrOutputId);
+        body.addProperty("loop", loop);
+        sendCommand("change_settings", body, "loop " + loop + " on zone " + zoneOrOutputId);
+    }
+
+    private void sendCommand(String endpoint, JsonObject body, String description) {
+        RoonSession target;
+        synchronized (lock) {
+            target = session;
+        }
+        if (target == null) {
+            logger.warn("Dropping {}: not connected to the core", description);
+            return;
+        }
+        try {
+            target.request(RoonExtension.SERVICE_TRANSPORT, endpoint, body, new MooRpcCallback() {
+                @Override
+                public void onResponse(MooRpcResponse response) {
+                    // Success confirms delivery only; the actual state change streams in as a zone event
+                    if (response.isComplete() && !response.isSuccess()) {
+                        logger.warn("The core refused {}: {}", description, response.getName());
+                    } else {
+                        logger.debug("Sent {}: {}", description, response.getName());
+                    }
+                }
+
+                @Override
+                public void onConnectionLost() {
+                    // the command may or may not have taken effect; the reconnected state will tell
+                    logger.debug("Connection lost before {} was answered", description);
+                }
+            });
+        } catch (IOException e) {
+            // a failed send has torn the connection down already; the session end handles the rest
+            logger.warn("Sending {} failed: {}", description, e.getMessage());
+        }
+    }
+
     private void subscribe(RoonSession target, String name, Consumer<MooRpcResponse> handler) {
         try {
             target.subscribe(RoonExtension.SERVICE_TRANSPORT, name, null, new MooRpcCallback() {
@@ -177,7 +286,6 @@ public final class RoonTransport {
         }
     }
 
-    @SuppressWarnings("PMD.CompareObjectsWithEquals") // identity is the semantic: same instance = same streams
     private void onSubscriptionResponse(RoonSession source, boolean zoneStream, MooRpcResponse response) {
         if (response.isComplete()) {
             if ("Unsubscribed".equals(response.getName())) {
@@ -201,8 +309,7 @@ public final class RoonTransport {
         }
         List<Consumer<RoonTransportListener>> events = new ArrayList<>();
         synchronized (lock) {
-            if (session != source) {
-                // a late event from a replaced session must not pollute the current session's state
+            if (session != source) { // NOPMD — a late event from a replaced session must not pollute the state
                 return;
             }
             for (Map.Entry<String, JsonElement> entry : body.entrySet()) {

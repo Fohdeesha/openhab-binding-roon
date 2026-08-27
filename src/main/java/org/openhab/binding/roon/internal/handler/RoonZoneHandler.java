@@ -12,18 +12,24 @@
  */
 package org.openhab.binding.roon.internal.handler;
 
+import java.util.Set;
+
 import org.eclipse.jdt.annotation.NonNullByDefault;
 import org.eclipse.jdt.annotation.Nullable;
 import org.openhab.binding.roon.internal.RoonBindingConstants;
+import org.openhab.binding.roon.internal.api.RoonControl;
 import org.openhab.binding.roon.internal.api.RoonNowPlaying;
 import org.openhab.binding.roon.internal.api.RoonOutput;
 import org.openhab.binding.roon.internal.api.RoonTransport;
 import org.openhab.binding.roon.internal.api.RoonTransportListener;
 import org.openhab.binding.roon.internal.api.RoonZone;
 import org.openhab.binding.roon.internal.api.RoonZoneSettings;
+import org.openhab.core.library.types.DecimalType;
+import org.openhab.core.library.types.NextPreviousType;
 import org.openhab.core.library.types.OnOffType;
 import org.openhab.core.library.types.PlayPauseType;
 import org.openhab.core.library.types.QuantityType;
+import org.openhab.core.library.types.RewindFastforwardType;
 import org.openhab.core.library.types.StringType;
 import org.openhab.core.library.unit.Units;
 import org.openhab.core.thing.Bridge;
@@ -47,13 +53,22 @@ import org.slf4j.LoggerFactory;
  * <p>
  * The handler holds no connection of its own — it registers once as a listener on the Bridge's
  * {@link RoonTransport} and stays registered across reconnects, so state streams back in by itself after every
- * connection loss. Commands toward the zone are a later step; today only {@code REFRESH} is served, from the
- * mirror.
+ * connection loss. Commands go the same way: they are handed to the mirror to send, and their effect comes
+ * back through the zone stream rather than being echoed locally — the core answers a granted command with the
+ * changed zone within milliseconds. Commands are sent as given, without checking the zone's
+ * {@code is_*_allowed} flags first: the flags can lag reality, and the core refuses harmlessly.
  *
  * @author Fohdeesha - Initial contribution
  */
 @NonNullByDefault
 public class RoonZoneHandler extends BaseThingHandler implements RoonTransportListener {
+
+    /** How far one REWIND/FASTFORWARD command skips. Roon has no scan speeds, only discrete seeks. */
+    private static final long SKIP_SECONDS = 10;
+
+    /** The command vocabulary of the {@code change_settings} loop field; {@code next} cycles the modes. */
+    private static final Set<String> LOOP_COMMANDS = Set.of(RoonZoneSettings.LOOP_DISABLED, RoonZoneSettings.LOOP_ALL,
+            RoonZoneSettings.LOOP_ONE, "next");
 
     private final Logger logger = LoggerFactory.getLogger(RoonZoneHandler.class);
 
@@ -99,8 +114,86 @@ public class RoonZoneHandler extends BaseThingHandler implements RoonTransportLi
             refresh();
             return;
         }
-        logger.debug("Ignoring command {} on {}: sending commands to the zone is not implemented yet", command,
-                channelUID);
+        RoonTransport transport = this.transport;
+        String zoneId = this.zoneId;
+        if (transport == null || zoneId == null) {
+            logger.debug("Ignoring command {} on {}: no Roon Core Bridge", command, channelUID);
+            return;
+        }
+        switch (channelUID.getId()) {
+            case RoonBindingConstants.CHANNEL_CONTROL:
+                handleControlCommand(transport, zoneId, command);
+                break;
+            case RoonBindingConstants.CHANNEL_POSITION:
+                handlePositionCommand(transport, zoneId, command);
+                break;
+            case RoonBindingConstants.CHANNEL_SHUFFLE:
+                if (command instanceof OnOffType onOff) {
+                    transport.setShuffle(zoneId, onOff == OnOffType.ON);
+                } else {
+                    logger.debug("Ignoring command {} on {}: not a shuffle command", command, channelUID);
+                }
+                break;
+            case RoonBindingConstants.CHANNEL_REPEAT:
+                if (command instanceof StringType && LOOP_COMMANDS.contains(command.toString())) {
+                    transport.setLoop(zoneId, command.toString());
+                } else {
+                    logger.warn("Ignoring command {} on {}: the repeat modes are {}", command, channelUID,
+                            LOOP_COMMANDS);
+                    // the framework has optimistically shown the invalid value on the channel; put the real
+                    // mode back, since no zone event will arrive to do it
+                    RoonZone zone = transport.getZone(zoneId);
+                    RoonZoneSettings settings = zone == null ? null : zone.getSettings();
+                    updateState(RoonBindingConstants.CHANNEL_REPEAT,
+                            settings == null ? UnDefType.UNDEF : string(settings.getLoop()));
+                }
+                break;
+            case RoonBindingConstants.CHANNEL_STOP:
+                // a momentary channel: ON stops — there is nothing an OFF could mean
+                if (command == OnOffType.ON) {
+                    transport.control(zoneId, RoonControl.STOP);
+                } else {
+                    logger.debug("Ignoring command {} on {}: only ON stops", command, channelUID);
+                }
+                break;
+            default:
+                logger.debug("Ignoring command {} on {}: the channel takes no commands", command, channelUID);
+                break;
+        }
+    }
+
+    private void handleControlCommand(RoonTransport transport, String zoneId, Command command) {
+        if (command instanceof PlayPauseType playPause) {
+            transport.control(zoneId, playPause == PlayPauseType.PLAY ? RoonControl.PLAY : RoonControl.PAUSE);
+        } else if (command instanceof NextPreviousType nextPrevious) {
+            transport.control(zoneId, nextPrevious == NextPreviousType.NEXT ? RoonControl.NEXT : RoonControl.PREVIOUS);
+        } else if (command instanceof RewindFastforwardType rewindFastforward) {
+            // Roon has no scan speeds; the nearest honest rendering is a discrete skip
+            transport.seekRelative(zoneId,
+                    rewindFastforward == RewindFastforwardType.FASTFORWARD ? SKIP_SECONDS : -SKIP_SECONDS);
+        } else {
+            logger.debug("Ignoring command {} on the control channel: not a transport command", command);
+        }
+    }
+
+    private void handlePositionCommand(RoonTransport transport, String zoneId, Command command) {
+        Long seconds = commandAsSeconds(command);
+        if (seconds == null) {
+            logger.warn("Ignoring command {} on the position channel: not a time", command);
+            return;
+        }
+        transport.seek(zoneId, seconds);
+    }
+
+    private static @Nullable Long commandAsSeconds(Command command) {
+        if (command instanceof QuantityType<?> quantity) {
+            QuantityType<?> inSeconds = quantity.toUnit(Units.SECOND);
+            return inSeconds == null ? null : inSeconds.longValue();
+        }
+        if (command instanceof DecimalType decimal) {
+            return decimal.longValue();
+        }
+        return null;
     }
 
     @Override

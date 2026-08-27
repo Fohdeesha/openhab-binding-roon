@@ -12,6 +12,7 @@
  */
 package org.openhab.binding.roon.internal.api;
 
+import java.io.IOException;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
@@ -27,8 +28,8 @@ import org.openhab.binding.roon.internal.session.RoonSubscription;
 import com.google.gson.JsonObject;
 
 /**
- * In-memory {@link RoonSession} for tests: records subscriptions and lets the test play the core's side of
- * their streams.
+ * In-memory {@link RoonSession} for tests: records subscriptions and requests, and lets the test play the
+ * core's side of the exchanges.
  *
  * @author Fohdeesha - Initial contribution
  */
@@ -39,7 +40,15 @@ public class FakeRoonSession implements RoonSession {
     public record Subscribed(String service, String name, @Nullable JsonObject args, MooRpcCallback callback) {
     }
 
+    /** One recorded call to {@link #request}. */
+    public record Requested(String service, String name, @Nullable JsonObject body, MooRpcCallback callback) {
+    }
+
     public final List<Subscribed> subscriptions = new CopyOnWriteArrayList<>();
+    public final List<Requested> requests = new CopyOnWriteArrayList<>();
+
+    /** When set, {@link #request} throws instead of recording, as a session with a dead connection would. */
+    public boolean failRequests;
 
     @Override
     public @Nullable RoonCoreInfo getCoreInfo() {
@@ -57,7 +66,12 @@ public class FakeRoonSession implements RoonSession {
     }
 
     @Override
-    public void request(String service, String name, @Nullable JsonObject body, MooRpcCallback callback) {
+    public void request(String service, String name, @Nullable JsonObject body, MooRpcCallback callback)
+            throws IOException {
+        if (failRequests) {
+            throw new IOException("request refused by the test");
+        }
+        requests.add(new Requested(service, name, body, callback));
     }
 
     @Override
@@ -81,5 +95,18 @@ public class FakeRoonSession implements RoonSession {
     public void stream(String name, String responseName, String jsonBody) {
         callbackFor(name).onResponse(
                 RpcTestSupport.response(MooMessage.continuation(responseName).requestId(9).jsonBody(jsonBody).build()));
+    }
+
+    /** Returns the single recorded request, insisting there is exactly one. */
+    public Requested onlyRequest() {
+        if (requests.size() != 1) {
+            throw new AssertionError("expected exactly one request, saw " + requests);
+        }
+        return requests.get(0);
+    }
+
+    /** Answers a recorded request the way the core answers a command: with a bodyless {@code COMPLETE}. */
+    public void answer(Requested request, String responseName) {
+        request.callback().onResponse(RpcTestSupport.response(MooMessage.complete(responseName).requestId(9).build()));
     }
 }

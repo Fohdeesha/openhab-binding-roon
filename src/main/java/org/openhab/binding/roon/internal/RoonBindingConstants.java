@@ -50,6 +50,7 @@ public class RoonBindingConstants {
     public static final String CHANNEL_POSITION = "position";
     public static final String CHANNEL_SHUFFLE = "shuffle";
     public static final String CHANNEL_REPEAT = "repeat";
+    public static final String CHANNEL_STOP = "stop";
     public static final String CHANNEL_ZONE_NAME = "zoneName";
 
     // Channels of an output Thing

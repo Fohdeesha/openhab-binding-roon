@@ -53,8 +53,15 @@
 			<channel id="position" typeId="position"/>
 			<channel id="shuffle" typeId="shuffle"/>
 			<channel id="repeat" typeId="repeat"/>
+			<channel id="stop" typeId="stop"/>
 			<channel id="zoneName" typeId="zone-name"/>
 		</channels>
+
+		<!-- Must match the highest instruction-set targetVersion in OH-INF/update/update.xml: it stamps newly
+			created Things so only Things predating a change get the update instructions applied. -->
+		<properties>
+			<property name="thingTypeVersion">1</property>
+		</properties>
 
 		<representation-property>zoneId</representation-property>
 
@@ -122,8 +129,8 @@
 	<channel-type id="position">
 		<item-type>Number:Time</item-type>
 		<label>Track Position</label>
-		<description>Playback position within the current track.</description>
-		<state readOnly="true" pattern="%.0f %unit%"/>
+		<description>Playback position within the current track. Sending a time seeks to that position.</description>
+		<state pattern="%.0f %unit%"/>
 	</channel-type>
 
 	<channel-type id="shuffle">
@@ -143,6 +150,13 @@
 				<option value="loop_one">loop one</option>
 			</options>
 		</state>
+	</channel-type>
+
+	<channel-type id="stop">
+		<item-type>Switch</item-type>
+		<label>Stop</label>
+		<description>Sending ON stops playback and releases the audio device. Momentary: the switch holds no state.</description>
+		<autoUpdatePolicy>veto</autoUpdatePolicy>
 	</channel-type>
 
 	<channel-type id="zone-name" advanced="true">

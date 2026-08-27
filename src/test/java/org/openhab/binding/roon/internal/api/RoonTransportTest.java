@@ -19,11 +19,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import org.eclipse.jdt.annotation.NonNullByDefault;
 import org.junit.jupiter.api.Test;
 import org.openhab.binding.roon.internal.protocol.moo.MooMessage;
 import org.openhab.binding.roon.internal.protocol.rpc.RpcTestSupport;
+
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 
 /**
  * Tests for {@link RoonTransport}: the subscribe wiring, the replace-versus-patch cache semantics of the event
@@ -241,6 +245,114 @@ public class RoonTransportTest {
                 .onResponse(RpcTestSupport.response(MooMessage.complete("Unauthorized").requestId(9).build()));
         assertTrue(transport.getZones().isEmpty());
         assertTrue(listener.events.isEmpty());
+    }
+
+    // commands
+
+    /** Parses the expected wire body; JsonObject equality is member-wise, so key order plays no role. */
+    private static JsonObject json(String body) {
+        return JsonParser.parseString(body).getAsJsonObject();
+    }
+
+    @Test
+    public void controlSendsTheDocumentedWireBody() {
+        attached();
+        transport.control("1601aa", RoonControl.PLAY);
+
+        FakeRoonSession.Requested request = session.onlyRequest();
+        assertEquals("com.roonlabs.transport:2", request.service());
+        assertEquals("control", request.name());
+        assertEquals(json("{\"zone_or_output_id\":\"1601aa\",\"control\":\"play\"}"), request.body());
+    }
+
+    @Test
+    public void everyControlActionUsesItsWireName() {
+        attached();
+        // the complete vocabulary of the control endpoint, pinned
+        Map<RoonControl, String> wireNames = Map.of(RoonControl.PLAY, "play", RoonControl.PAUSE, "pause",
+                RoonControl.PLAY_PAUSE, "playpause", RoonControl.STOP, "stop", RoonControl.PREVIOUS, "previous",
+                RoonControl.NEXT, "next");
+        assertEquals(wireNames.size(), RoonControl.values().length, "every action must be pinned here");
+        for (RoonControl action : RoonControl.values()) {
+            session.requests.clear();
+            transport.control("1601aa", action);
+            assertEquals(json("{\"zone_or_output_id\":\"1601aa\",\"control\":\"" + wireNames.get(action) + "\"}"),
+                    session.onlyRequest().body());
+        }
+    }
+
+    @Test
+    public void seekSendsAnAbsolutePosition() {
+        attached();
+        transport.seek("1601aa", 90);
+
+        FakeRoonSession.Requested request = session.onlyRequest();
+        assertEquals("seek", request.name());
+        assertEquals(json("{\"zone_or_output_id\":\"1601aa\",\"how\":\"absolute\",\"seconds\":90}"), request.body());
+    }
+
+    @Test
+    public void seekRelativeSendsASignedOffset() {
+        attached();
+        transport.seekRelative("1601aa", -10);
+
+        FakeRoonSession.Requested request = session.onlyRequest();
+        assertEquals("seek", request.name());
+        assertEquals(json("{\"zone_or_output_id\":\"1601aa\",\"how\":\"relative\",\"seconds\":-10}"), request.body());
+    }
+
+    @Test
+    public void settingsSettersEachSendOnlyTheirField() {
+        attached();
+        transport.setShuffle("1601aa", true);
+        // the endpoint changes exactly the fields present, so a stray field would clobber a setting
+        assertEquals(json("{\"zone_or_output_id\":\"1601aa\",\"shuffle\":true}"), session.onlyRequest().body());
+        assertEquals("change_settings", session.onlyRequest().name());
+
+        session.requests.clear();
+        transport.setLoop("1601aa", "loop_one");
+        assertEquals(json("{\"zone_or_output_id\":\"1601aa\",\"loop\":\"loop_one\"}"), session.onlyRequest().body());
+        assertEquals("change_settings", session.onlyRequest().name());
+    }
+
+    @Test
+    public void commandsWithoutASessionAreDropped() {
+        transport.control("1601aa", RoonControl.PLAY);
+        transport.seek("1601aa", 5);
+        transport.setShuffle("1601aa", true);
+        assertTrue(session.requests.isEmpty());
+
+        attached();
+        transport.detach();
+        transport.control("1601aa", RoonControl.PLAY);
+        assertTrue(session.requests.isEmpty());
+    }
+
+    @Test
+    public void commandResponsesOfEveryKindAreContained() {
+        attached();
+        transport.control("1601aa", RoonControl.PLAY);
+        // the granted case answers a bodyless COMPLETE Success; refusals differ only in the name
+        session.answer(session.onlyRequest(), "Success");
+
+        session.requests.clear();
+        transport.control("1601aa", RoonControl.NEXT);
+        session.answer(session.onlyRequest(), "InvalidRequest");
+
+        session.requests.clear();
+        transport.seek("1601aa", 5);
+        session.onlyRequest().callback().onConnectionLost();
+    }
+
+    @Test
+    public void aFailingSendIsContainedAndCommandsContinue() {
+        attached();
+        session.failRequests = true;
+        transport.control("1601aa", RoonControl.PLAY);
+
+        session.failRequests = false;
+        transport.control("1601aa", RoonControl.PAUSE);
+        assertEquals(1, session.requests.size());
     }
 
     @Test
