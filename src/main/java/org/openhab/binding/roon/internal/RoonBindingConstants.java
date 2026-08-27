@@ -38,7 +38,11 @@ public class RoonBindingConstants {
     public static final String PROPERTY_DISPLAY_NAME = "displayName";
     public static final String PROPERTY_DISPLAY_VERSION = "displayVersion";
     public static final String PROPERTY_LAST_SEEN_ADDRESS = "lastSeenAddress";
+    public static final String PROPERTY_CORE_ID = "coreId";
 
     /** The standard port of a core's HTTP/WebSocket API endpoint. */
     public static final int DEFAULT_HTTP_PORT = 9330;
+
+    /** Name of the openHAB storage holding registration tokens, keyed by core id. */
+    public static final String TOKEN_STORAGE_NAME = "roon.tokens";
 }
