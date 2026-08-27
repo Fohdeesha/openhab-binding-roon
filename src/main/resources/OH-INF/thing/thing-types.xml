@@ -4,45 +4,32 @@
 	xmlns:thing="https://openhab.org/schemas/thing-description/v1.0.0"
 	xsi:schemaLocation="https://openhab.org/schemas/thing-description/v1.0.0 https://openhab.org/schemas/thing-description-1.0.0.xsd">
 
-	<!-- Sample Thing Type -->
-	<thing-type id="sample">
-		<!-- Comment this in for Things which need a Bridge to function.
-			<supported-bridge-type-refs>
-			<bridge-type-ref id="RoonBridge" />
-			</supported-bridge-type-refs>
-		-->
+	<bridge-type id="core">
+		<label>Roon Core</label>
+		<description>A Roon Core. Found automatically by discovery, or configured manually with a host name.</description>
 
-		<label>Roon Binding Thing</label>
-		<description>Sample thing for Roon Binding</description>
-
-		<channels>
-			<channel id="channel1" typeId="sample-channel"/>
-		</channels>
+		<representation-property>uniqueId</representation-property>
 
 		<config-description>
-			<parameter name="hostname" type="text" required="true">
+			<parameter name="uniqueId" type="text">
+				<label>Core ID</label>
+				<description>Unique id of the Roon Core to pair with. Filled by discovery; the core is then located on the
+					network by
+					this id, so its address may change freely. Leave empty when configuring manually by host.</description>
+			</parameter>
+			<parameter name="host" type="text">
 				<context>network-address</context>
-				<label>Hostname</label>
-				<description>Hostname or IP address of the device</description>
+				<label>Host</label>
+				<description>Host name or IP address of the Roon Core. Required when no core id is set; optional otherwise.
+					When both
+					are set, this address is tried first and discovery by core id is the fallback.</description>
 			</parameter>
-			<parameter name="password" type="text" required="true">
-				<context>password</context>
-				<label>Password</label>
-				<description>Password to access the device</description>
-			</parameter>
-			<parameter name="refreshInterval" type="integer" unit="s" min="1">
-				<label>Refresh Interval</label>
-				<description>Interval the device is polled in sec.</description>
-				<default>600</default>
+			<parameter name="port" type="integer" min="1" max="65535">
+				<label>Port</label>
+				<description>Port of the Roon Core's HTTP API. Only used together with a host.</description>
+				<default>9330</default>
 				<advanced>true</advanced>
 			</parameter>
 		</config-description>
-	</thing-type>
-
-	<!-- Sample Channel Type -->
-	<channel-type id="sample-channel">
-		<item-type>Number:Temperature</item-type>
-		<label>Example Temperature</label><!-- Use uppercase words, except prepositions. 2-3 words, max 25 chars -->
-		<description>Sample channel for Roon Binding</description>
-	</channel-type>
+	</bridge-type>
 </thing:thing-descriptions>

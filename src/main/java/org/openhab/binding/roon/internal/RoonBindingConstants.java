@@ -24,11 +24,21 @@ import org.openhab.core.thing.ThingTypeUID;
 @NonNullByDefault
 public class RoonBindingConstants {
 
-    private static final String BINDING_ID = "roon";
+    public static final String BINDING_ID = "roon";
 
     // List of all Thing Type UIDs
-    public static final ThingTypeUID THING_TYPE_SAMPLE = new ThingTypeUID(BINDING_ID, "sample");
+    public static final ThingTypeUID THING_TYPE_CORE = new ThingTypeUID(BINDING_ID, "core");
 
-    // List of all Channel ids
-    public static final String CHANNEL_1 = "channel1";
+    // Bridge configuration parameter names, matching OH-INF/thing/thing-types.xml
+    public static final String CONFIG_UNIQUE_ID = "uniqueId";
+    public static final String CONFIG_HOST = "host";
+    public static final String CONFIG_PORT = "port";
+
+    // Informational Thing properties maintained by discovery and the bridge handler
+    public static final String PROPERTY_DISPLAY_NAME = "displayName";
+    public static final String PROPERTY_DISPLAY_VERSION = "displayVersion";
+    public static final String PROPERTY_LAST_SEEN_ADDRESS = "lastSeenAddress";
+
+    /** The standard port of a core's HTTP/WebSocket API endpoint. */
+    public static final int DEFAULT_HTTP_PORT = 9330;
 }

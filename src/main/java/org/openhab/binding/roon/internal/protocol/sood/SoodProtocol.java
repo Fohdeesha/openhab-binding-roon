@@ -57,6 +57,12 @@ public final class SoodProtocol {
     /** Response property carrying the port of the core's HTTP/WebSocket API endpoint. */
     public static final String PROP_HTTP_PORT = "http_port";
 
+    /** Response property carrying the core's display name, e.g. its machine name (observed live). */
+    public static final String PROP_NAME = "name";
+
+    /** Response property carrying the core's version string, e.g. {@code 2.71 (build 1683) production}. */
+    public static final String PROP_DISPLAY_VERSION = "display_version";
+
     /** Transaction id: generated fresh per query, echoed in responses. The first-party client never checks it. */
     public static final String PROP_TID = "_tid";
 

@@ -12,8 +12,6 @@
  */
 package org.openhab.binding.roon.internal;
 
-import static org.openhab.binding.roon.internal.RoonBindingConstants.*;
-
 import java.util.Set;
 
 import org.eclipse.jdt.annotation.NonNullByDefault;
@@ -35,7 +33,8 @@ import org.osgi.service.component.annotations.Component;
 @Component(configurationPid = "binding.roon", service = ThingHandlerFactory.class)
 public class RoonHandlerFactory extends BaseThingHandlerFactory {
 
-    private static final Set<ThingTypeUID> SUPPORTED_THING_TYPES_UIDS = Set.of(THING_TYPE_SAMPLE);
+    // the core Bridge handler joins this set once it exists; until then only discovery is live
+    private static final Set<ThingTypeUID> SUPPORTED_THING_TYPES_UIDS = Set.of();
 
     @Override
     public boolean supportsThingType(ThingTypeUID thingTypeUID) {
@@ -44,12 +43,6 @@ public class RoonHandlerFactory extends BaseThingHandlerFactory {
 
     @Override
     protected @Nullable ThingHandler createHandler(Thing thing) {
-        ThingTypeUID thingTypeUID = thing.getThingTypeUID();
-
-        if (THING_TYPE_SAMPLE.equals(thingTypeUID)) {
-            return new RoonHandler(thing);
-        }
-
         return null;
     }
 }
