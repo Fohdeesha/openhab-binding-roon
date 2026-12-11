@@ -4,7 +4,7 @@ Control [Roon](https://roonlabs.com) from [openHAB](https://www.openhab.org): pl
 repeat, see what's playing with album art, and set volume and mute on each output.
 
 It talks to the Roon Core directly, so there's nothing else to install or run. It's a community binding, not part of
-the official openHAB add-ons (yet).
+the official openHAB add-ons
 
 ## Install
 
