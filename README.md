@@ -19,7 +19,7 @@ the official openHAB add-ons (yet).
 
 Needs openHAB 4.3 (tested on 4.3.7). openHAB 5 isn't supported yet.
 
-To update, swap in the new JAR. You won't have to enable it in Roon again.
+To update, delete the old JAR from `addons` and drop in the new one. You won't have to enable it in Roon again.
 
 ### Core not showing up?
 
