@@ -14,6 +14,7 @@ package org.openhab.binding.roon.internal.transport;
 
 import java.io.IOException;
 import java.net.URI;
+import java.net.URISyntaxException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
@@ -56,9 +57,13 @@ public class JettyMooTransportConnector implements MooTransportConnector {
 
     @Override
     public MooTransport connect(String host, int port, MooTransportListener listener) throws IOException {
-        // an IPv6 literal needs brackets inside a URI authority
-        String uriHost = host.indexOf(':') >= 0 && !host.startsWith("[") ? "[" + host + "]" : host;
-        URI uri = URI.create("ws://" + uriHost + ":" + port + "/api");
+        URI uri;
+        try {
+            // this constructor brackets an IPv6 literal, and refuses what no URI can carry as a host name
+            uri = new URI("ws", null, host, port, "/api", null, null);
+        } catch (URISyntaxException e) {
+            throw new IOException("not a usable host: " + e.getMessage(), e);
+        }
         JettyMooTransport transport = new JettyMooTransport(listener);
         Future<Session> future;
         try {

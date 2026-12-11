@@ -28,7 +28,6 @@ import org.openhab.binding.roon.internal.discovery.RoonCoreLocator;
 import org.openhab.binding.roon.internal.discovery.RoonZoneDiscoveryService;
 import org.openhab.binding.roon.internal.protocol.sood.DiscoveredCore;
 import org.openhab.binding.roon.internal.session.RoonCoreInfo;
-import org.openhab.binding.roon.internal.session.RoonRegistration;
 import org.openhab.binding.roon.internal.session.RoonSession;
 import org.openhab.binding.roon.internal.session.RoonSessionEndReason;
 import org.openhab.binding.roon.internal.session.RoonSessionListener;
@@ -91,6 +90,7 @@ public class RoonCoreBridgeHandler extends BaseBridgeHandler {
     private int backoffIndex; // guarded by lock
     private int consecutiveRejections; // guarded by lock
     private boolean ignoreStoredToken; // guarded by lock
+    private @Nullable String mismatchedAddress; // guarded by lock — where a different core has just answered
     private @Nullable String lastError; // guarded by lock
 
     public RoonCoreBridgeHandler(Bridge bridge, RoonSessionOpener opener, RoonCoreLocator locator,
@@ -115,6 +115,7 @@ public class RoonCoreBridgeHandler extends BaseBridgeHandler {
             backoffIndex = 0;
             consecutiveRejections = 0;
             ignoreStoredToken = false;
+            mismatchedAddress = null;
             lastError = null;
         }
         updateStatus(ThingStatus.UNKNOWN);
@@ -128,6 +129,7 @@ public class RoonCoreBridgeHandler extends BaseBridgeHandler {
         synchronized (lock) {
             running = false;
             runEpoch++;
+            sessionGeneration++; // whatever a session opened before this point still reports is history
             connectToCancel = pendingConnect;
             pendingConnect = null;
             sessionToClose = session;
@@ -151,7 +153,7 @@ public class RoonCoreBridgeHandler extends BaseBridgeHandler {
     @Override
     public void handleRemoval() {
         // with the Bridge gone, its registration token would be orphaned; a re-added Bridge registers afresh
-        String coreId = getThing().getProperties().get(RoonBindingConstants.PROPERTY_CORE_ID);
+        String coreId = getThing().getProperties().get(RoonBindingConstants.CONFIG_UNIQUE_ID);
         if (coreId != null) {
             tokenStorage.remove(coreId);
         }
@@ -163,20 +165,26 @@ public class RoonCoreBridgeHandler extends BaseBridgeHandler {
         // the Bridge has no channels
     }
 
-    /** Returns the session to talk to the core with, or {@code null} while not registered. */
-    public @Nullable RoonSession getSession() {
-        synchronized (lock) {
-            RoonSession session = this.session;
-            return session != null && session.isRegistered() ? session : null;
-        }
-    }
-
     /**
      * Returns the mirror of the core's zones and outputs. The same instance for the handler's whole life:
      * consumers register their listeners once and see the state stream back in after every reconnect.
      */
     public RoonTransport getTransport() {
         return transport;
+    }
+
+    /** Returns the mirror of the core Bridge a zone or output Thing sits under, or {@code null} without one. */
+    static @Nullable RoonTransport transportOf(@Nullable Bridge bridge) {
+        return bridge != null && bridge.getHandler() instanceof RoonCoreBridgeHandler handler ? handler.getTransport()
+                : null;
+    }
+
+    /**
+     * Returns whether a zone or output Thing's Bridge is ONLINE with a session on its mirror — only then does a
+     * zone or output missing from the mirror mean that the core does not report it.
+     */
+    static boolean isConnected(@Nullable Bridge bridge, RoonTransport transport) {
+        return bridge != null && bridge.getStatus() == ThingStatus.ONLINE && transport.isAttached();
     }
 
     private void scheduleConnect(long delaySeconds) {
@@ -205,40 +213,43 @@ public class RoonCoreBridgeHandler extends BaseBridgeHandler {
      */
     private void connectCycle() {
         int epoch;
+        String wrongAddress;
         synchronized (lock) {
             if (!running || session != null) {
                 return;
             }
             if (connecting) {
-                epoch = -1; // a cycle from before a dispose()/initialize() bounce is still draining
-            } else {
-                connecting = true;
-                pendingConnect = null;
-                epoch = runEpoch;
+                scheduleConnect(1); // a cycle from before a dispose()/initialize() bounce is still draining
+                return;
             }
-        }
-        if (epoch < 0) {
-            scheduleConnect(1);
-            return;
+            connecting = true;
+            pendingConnect = null;
+            epoch = runEpoch;
+            wrongAddress = mismatchedAddress;
+            mismatchedAddress = null;
         }
         try {
             RoonCoreConfiguration config = getConfigAs(RoonCoreConfiguration.class);
             String uniqueId = config.uniqueIdOrNull();
             String host = config.hostOrNull();
 
-            if (host != null && attempt(host, config.port, uniqueId, epoch)) {
+            // a host that has just answered as a different core would only do so again: this cycle goes
+            // straight to locating the core by its id, and the host gets its turn again in the one after
+            if (host != null && !address(host, config.port).equals(wrongAddress)
+                    && attempt(host, config.port, uniqueId, epoch)) {
                 return;
             }
             if (uniqueId != null) {
                 DiscoveredCore located = null;
                 try {
                     located = locator.locate(uniqueId, REDISCOVERY_SWEEP);
+                    if (located == null) {
+                        recordError("core " + uniqueId + " did not answer discovery");
+                    }
                 } catch (IOException e) {
                     recordError("discovery failed: " + e.getMessage());
                 }
-                if (located == null) {
-                    recordError("core " + uniqueId + " did not answer discovery");
-                } else if (attempt(located.getHost(), located.getHttpPort(), uniqueId, epoch)) {
+                if (located != null && attempt(located.host(), located.httpPort(), uniqueId, epoch)) {
                     return;
                 }
             }
@@ -251,6 +262,12 @@ public class RoonCoreBridgeHandler extends BaseBridgeHandler {
         } finally {
             synchronized (lock) {
                 connecting = false;
+                if (!running) {
+                    // dispose() released the opener while this cycle was still dialing; release whatever the cycle
+                    // has made it provision since — under the lock, so that no initialize() slips in meanwhile and
+                    // has the opener released under the feet of its own first connect
+                    opener.dispose();
+                }
             }
         }
     }
@@ -282,14 +299,14 @@ public class RoonCoreBridgeHandler extends BaseBridgeHandler {
             }
             generation = ++sessionGeneration;
         }
-        logger.debug("Connecting to core at {}:{}", host, port);
+        String address = address(host, port);
+        logger.debug("Connecting to core at {}", address);
         RoonSession opened;
         try {
-            opened = opener.open(host, port, expectedCoreId, this::tokenFor,
-                    new SessionEvents(generation, host + ":" + port));
+            opened = opener.open(host, port, expectedCoreId, this::tokenFor, new SessionEvents(generation, address));
         } catch (IOException | RuntimeException e) {
-            logger.debug("Connecting to {}:{} failed: {}", host, port, e.getMessage());
-            recordError(host + ":" + port + ": " + e.getMessage());
+            logger.debug("Connecting to {} failed: {}", address, e.getMessage());
+            recordError(address + ": " + e.getMessage());
             return false;
         }
         boolean staleMeanwhile;
@@ -317,6 +334,10 @@ public class RoonCoreBridgeHandler extends BaseBridgeHandler {
         return tokenStorage.get(coreId);
     }
 
+    private static String address(String host, int port) {
+        return host + ":" + port;
+    }
+
     private void recordError(String detail) {
         synchronized (lock) {
             lastError = detail;
@@ -333,13 +354,16 @@ public class RoonCoreBridgeHandler extends BaseBridgeHandler {
         }
     }
 
-    private void onSessionEnded(int generation, RoonSessionEndReason reason, @Nullable String detail) {
+    private void onSessionEnded(int generation, String address, RoonSessionEndReason reason, @Nullable String detail) {
         boolean current;
         synchronized (lock) {
             endedThrough = Math.max(endedThrough, generation);
             current = running && generation == sessionGeneration;
             if (current) {
                 session = null;
+                if (reason == RoonSessionEndReason.IDENTITY_MISMATCH) {
+                    mismatchedAddress = address;
+                }
             }
         }
         if (current) {
@@ -385,7 +409,9 @@ public class RoonCoreBridgeHandler extends BaseBridgeHandler {
 
     private void updateCoreProperties(RoonCoreInfo info, String address) {
         Map<String, String> properties = editProperties();
-        properties.put(RoonBindingConstants.PROPERTY_CORE_ID, info.getCoreId());
+        // the representation property, as a property too: a Bridge set up by host alone has no uniqueId in its
+        // configuration, and discovery would keep offering its core as a new one
+        properties.put(RoonBindingConstants.CONFIG_UNIQUE_ID, info.getCoreId());
         properties.put(RoonBindingConstants.PROPERTY_LAST_SEEN_ADDRESS, address);
         String displayName = info.getDisplayName();
         if (displayName != null) {
@@ -430,38 +456,35 @@ public class RoonCoreBridgeHandler extends BaseBridgeHandler {
         }
 
         @Override
-        public void onRegistered(RoonSession registeredSession, RoonRegistration registration) {
+        public void onRegistered(RoonSession registeredSession, RoonCoreInfo coreInfo, @Nullable String token) {
             if (!isCurrentGeneration(generation)) {
                 return;
             }
-            String coreId = registration.getCoreInfo().getCoreId();
-            String token = registration.getToken();
             if (token != null) {
                 // on every Registered, not just the first: the core may reassign the token at any time
-                tokenStorage.put(coreId, token);
+                tokenStorage.put(coreInfo.getCoreId(), token);
             }
             synchronized (lock) {
                 consecutiveRejections = 0;
                 ignoreStoredToken = false;
                 backoffIndex = 0;
             }
-            updateCoreProperties(registration.getCoreInfo(), address);
-            logger.debug("Registered with core {} at {}", registration.getCoreInfo(), address);
-            // the session can end on another thread while this Registered is still being delivered; re-checking
-            // right before acting keeps a just-died session from briefly showing ONLINE (the attach itself also
-            // refuses a session that has already ended)
-            if (!isCurrentGeneration(generation)) {
-                return;
-            }
-            // subscriptions do not survive a reconnect, so the mirror re-subscribes on every registration;
-            // on a repeat Registered of the same session, attach is a no-op
+            updateCoreProperties(coreInfo, address);
+            logger.debug("Registered with core {} at {}", coreInfo, address);
+            // subscriptions do not survive a reconnect, so the mirror re-subscribes on every registration; on a
+            // repeat Registered of the same session, attach is a no-op (and it refuses a session already ended)
             transport.attach(registeredSession);
-            updateStatus(ThingStatus.ONLINE);
+            // the session can end while this Registered is being delivered — on another thread, or inside the
+            // attach above, when a subscribe's send finds the connection gone; that end has shown the Bridge
+            // OFFLINE and scheduled the reconnect, and ONLINE must not overwrite it
+            if (!registeredSession.isEnded() && isCurrentGeneration(generation)) {
+                updateStatus(ThingStatus.ONLINE);
+            }
         }
 
         @Override
         public void onEnded(RoonSessionEndReason reason, @Nullable String detail) {
-            onSessionEnded(generation, reason, detail);
+            onSessionEnded(generation, address, reason, detail);
         }
     }
 }

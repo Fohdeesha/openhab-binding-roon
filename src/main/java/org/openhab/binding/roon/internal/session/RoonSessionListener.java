@@ -17,7 +17,8 @@ import org.eclipse.jdt.annotation.Nullable;
 
 /**
  * Receives a {@link RoonCoreSession}'s lifecycle events. Events run on connection or scheduler threads and must
- * not block; {@link #onEnded} is the exactly-once terminal event.
+ * not block; {@link #onEnded} is the exactly-once terminal event. An event already under way on one thread can
+ * still land after {@code onEnded} fired on another, so listeners must tolerate a late event.
  *
  * @author Fohdeesha - Initial contribution
  */
@@ -40,9 +41,11 @@ public interface RoonSessionListener {
      *
      * @param session the session that registered, ready for requests and subscriptions — passed so that the
      *            listener never has to correlate the event with a session reference it stored elsewhere
-     * @param registration the registration content
+     * @param coreInfo the identity of the core that registered us
+     * @param token the token to present on the next registration, or {@code null} in the anomalous case of a
+     *            {@code Registered} without one
      */
-    void onRegistered(RoonSession session, RoonRegistration registration);
+    void onRegistered(RoonSession session, RoonCoreInfo coreInfo, @Nullable String token);
 
     /**
      * The session is over. Fires exactly once, whatever the cause, including local close.

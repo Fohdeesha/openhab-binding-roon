@@ -27,13 +27,11 @@ import com.google.gson.JsonObject;
 public final class RoonOutput {
 
     private final String outputId;
-    private final @Nullable String zoneId;
     private final @Nullable String displayName;
     private final @Nullable RoonVolume volume;
 
-    RoonOutput(String outputId, @Nullable String zoneId, @Nullable String displayName, @Nullable RoonVolume volume) {
+    RoonOutput(String outputId, @Nullable String displayName, @Nullable RoonVolume volume) {
         this.outputId = outputId;
-        this.zoneId = zoneId;
         this.displayName = displayName;
         this.volume = volume;
     }
@@ -49,18 +47,13 @@ public final class RoonOutput {
             return null;
         }
         JsonObject volume = JsonFields.object(json, "volume");
-        return new RoonOutput(outputId, JsonFields.string(json, "zone_id"), JsonFields.string(json, "display_name"),
+        return new RoonOutput(outputId, JsonFields.string(json, "display_name"),
                 volume == null ? null : RoonVolume.fromJson(volume));
     }
 
     /** Returns the output's id, stable across grouping changes and core restarts. */
     public String getOutputId() {
         return outputId;
-    }
-
-    /** Returns the id of the zone the output currently belongs to, or {@code null} if unstated. */
-    public @Nullable String getZoneId() {
-        return zoneId;
     }
 
     /** Returns the output's display name, or {@code null} if unstated. */
@@ -75,6 +68,6 @@ public final class RoonOutput {
 
     @Override
     public String toString() {
-        return "RoonOutput [" + outputId + " \"" + displayName + "\", zone=" + zoneId + ", volume=" + volume + "]";
+        return "RoonOutput [" + outputId + " \"" + displayName + "\", volume=" + volume + "]";
     }
 }

@@ -19,6 +19,7 @@ import java.net.InetSocketAddress;
 import java.net.InterfaceAddress;
 import java.net.NetworkInterface;
 import java.net.SocketAddress;
+import java.net.SocketException;
 import java.net.StandardProtocolFamily;
 import java.net.StandardSocketOptions;
 import java.nio.ByteBuffer;
@@ -34,6 +35,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.eclipse.jdt.annotation.NonNullByDefault;
 import org.eclipse.jdt.annotation.Nullable;
@@ -56,7 +58,8 @@ import org.slf4j.LoggerFactory;
  * against a live core), it avoids clashing with a Roon application running on the same machine, and it keeps
  * our own looped-back multicast queries out of the receive path entirely. Junk datagrams — malformed, wrong
  * type, wrong service — are dropped silently: the sweep shares the network with arbitrary senders. A sweep
- * that finds no cores is not an error; the listener is simply never called.
+ * that finds no cores is not an error; the listener is simply never called. Interrupting the sweeping thread
+ * ends the sweep at once, with the thread's interrupt status left set.
  *
  * @author Fohdeesha - Initial contribution
  */
@@ -65,6 +68,8 @@ public class SoodDiscoveryClient {
 
     /** How long after the first query volley the second one goes out, if the sweep is long enough. */
     private static final long SECOND_VOLLEY_DELAY_NANOS = TimeUnit.MILLISECONDS.toNanos(1200);
+    /** Reads per readiness of a socket, so that a host flooding it cannot hold the sweep past its deadline. */
+    private static final int MAX_DATAGRAMS_PER_DRAIN = 64;
 
     private final Logger logger = LoggerFactory.getLogger(SoodDiscoveryClient.class);
 
@@ -78,12 +83,13 @@ public class SoodDiscoveryClient {
          * Called when a sweep sees a core's first response.
          *
          * @param core the discovered core
+         * @return whether to keep sweeping; {@code false} ends the sweep at once
          */
-        void coreDiscovered(DiscoveredCore core);
+        boolean coreDiscovered(DiscoveredCore core);
     }
 
     /** A send-and-receive socket on one interface address, with that interface's broadcast target, if any. */
-    private record Sender(DatagramChannel channel, @Nullable InetSocketAddress broadcastTarget) {
+    record Sender(DatagramChannel channel, @Nullable InetSocketAddress broadcastTarget) {
     }
 
     /**
@@ -95,48 +101,15 @@ public class SoodDiscoveryClient {
      * @throws IOException if no socket at all could be set up — single-interface failures are only logged
      */
     public void sweep(Duration duration, CoreListener listener) throws IOException {
-        long start = System.nanoTime();
-        long deadline = start + duration.toNanos();
-        byte[] query = SoodCodec.encode(SoodMessage.query() //
-                .property(SoodProtocol.PROP_QUERY_SERVICE_ID, SoodProtocol.CORE_SERVICE_ID) //
-                .property(SoodProtocol.PROP_TID, UUID.randomUUID().toString()) //
-                .build());
         InetSocketAddress groupTarget = new InetSocketAddress(InetAddress.getByName(SoodProtocol.MULTICAST_GROUP),
                 SoodProtocol.SOOD_PORT);
-
         List<Sender> senders = new ArrayList<>();
         try (Selector selector = Selector.open()) {
             openSenders(selector, senders);
             if (senders.isEmpty()) {
                 throw new IOException("No usable IPv4 network interface for SOOD discovery");
             }
-
-            sendVolley(senders, query, groupTarget);
-            long secondVolleyAt = start + Math.min(SECOND_VOLLEY_DELAY_NANOS, duration.toNanos() / 2);
-            boolean secondVolleyPending = true;
-
-            ByteBuffer buffer = ByteBuffer.allocate(65535);
-            Set<String> seenUniqueIds = new HashSet<>();
-            while (true) {
-                long now = System.nanoTime();
-                if (now >= deadline) {
-                    return;
-                }
-                long nextWake = secondVolleyPending ? Math.min(deadline, secondVolleyAt) : deadline;
-                selector.select(Math.max(1, (nextWake - now) / 1_000_000));
-                if (secondVolleyPending && System.nanoTime() >= secondVolleyAt) {
-                    sendVolley(senders, query, groupTarget);
-                    secondVolleyPending = false;
-                }
-                Iterator<SelectionKey> keys = selector.selectedKeys().iterator();
-                while (keys.hasNext()) {
-                    SelectionKey key = keys.next();
-                    keys.remove();
-                    if (key.isValid() && key.isReadable()) {
-                        drain((DatagramChannel) key.channel(), buffer, seenUniqueIds, listener);
-                    }
-                }
-            }
+            run(selector, senders, groupTarget, duration, listener);
         } finally {
             for (Sender sender : senders) {
                 try {
@@ -148,10 +121,74 @@ public class SoodDiscoveryClient {
         }
     }
 
+    /**
+     * Looks for one specific core with a sweep that ends as soon as that core answers.
+     *
+     * @param uniqueId the core's unique id
+     * @param timeout how long to look; the call blocks for up to this long
+     * @return the core as discovered, or {@code null} if it did not answer in time
+     * @throws IOException if no socket at all could be set up
+     */
+    public @Nullable DiscoveredCore locate(String uniqueId, Duration timeout) throws IOException {
+        AtomicReference<@Nullable DiscoveredCore> match = new AtomicReference<>();
+        sweep(timeout, core -> {
+            if (!uniqueId.equals(core.uniqueId())) {
+                return true;
+            }
+            match.set(core);
+            return false;
+        });
+        return match.get();
+    }
+
+    /**
+     * The sweep proper, over sockets that are already open and registered with the selector: sends the query
+     * volleys and reports the responses until the duration elapses, the listener ends it, or the thread is
+     * interrupted.
+     */
+    void run(Selector selector, List<Sender> senders, InetSocketAddress groupTarget, Duration duration,
+            CoreListener listener) throws IOException {
+        long start = System.nanoTime();
+        long deadline = start + duration.toNanos();
+        byte[] query = SoodCodec.encode(SoodMessage.query() //
+                .property(SoodProtocol.PROP_QUERY_SERVICE_ID, SoodProtocol.CORE_SERVICE_ID) //
+                .property(SoodProtocol.PROP_TID, UUID.randomUUID().toString()) //
+                .build());
+        sendVolley(senders, query, groupTarget);
+        long secondVolleyAt = start + Math.min(SECOND_VOLLEY_DELAY_NANOS, duration.toNanos() / 2);
+        boolean secondVolleyPending = true;
+
+        ByteBuffer buffer = ByteBuffer.allocate(65535);
+        Set<String> seenUniqueIds = new HashSet<>();
+        // a selector never blocks an interrupted thread, so a cancelled sweep that kept going would spin at
+        // full speed until its deadline
+        while (!Thread.currentThread().isInterrupted()) {
+            long now = System.nanoTime();
+            if (now >= deadline) {
+                return;
+            }
+            long nextWake = secondVolleyPending ? Math.min(deadline, secondVolleyAt) : deadline;
+            selector.select(Math.max(1, (nextWake - now) / 1_000_000));
+            if (secondVolleyPending && System.nanoTime() >= secondVolleyAt) {
+                sendVolley(senders, query, groupTarget);
+                secondVolleyPending = false;
+            }
+            Iterator<SelectionKey> keys = selector.selectedKeys().iterator();
+            while (keys.hasNext()) {
+                SelectionKey key = keys.next();
+                keys.remove();
+                if (key.isValid() && key.isReadable()
+                        && !drain((DatagramChannel) key.channel(), buffer, seenUniqueIds, listener)) {
+                    return;
+                }
+            }
+        }
+    }
+
     /** Opens one channel per IPv4 interface address, plus the unbound wildcard channel. */
-    private void openSenders(Selector selector, List<Sender> senders) throws IOException {
+    void openSenders(Selector selector, List<Sender> senders) throws IOException {
         for (NetworkInterface networkInterface : Collections.list(NetworkInterface.getNetworkInterfaces())) {
-            if (!networkInterface.isUp() || networkInterface.isLoopback()) {
+            if (!isUsable(networkInterface)) {
                 continue;
             }
             for (InterfaceAddress interfaceAddress : networkInterface.getInterfaceAddresses()) {
@@ -182,8 +219,7 @@ public class SoodDiscoveryClient {
         try {
             DatagramChannel wildcard = DatagramChannel.open(StandardProtocolFamily.INET);
             try {
-                wildcard.bind(new InetSocketAddress(0));
-                wildcard.setOption(StandardSocketOptions.SO_BROADCAST, true);
+                wildcard.bind(new InetSocketAddress(0)); // sends to the multicast group only, never broadcasts
                 wildcard.configureBlocking(false);
                 wildcard.register(selector, SelectionKey.OP_READ);
             } catch (IOException e) {
@@ -193,6 +229,14 @@ public class SoodDiscoveryClient {
             senders.add(new Sender(wildcard, null));
         } catch (IOException e) {
             logger.debug("Skipping the wildcard discovery socket: {}", e.getMessage());
+        }
+    }
+
+    private static boolean isUsable(NetworkInterface networkInterface) {
+        try {
+            return networkInterface.isUp() && !networkInterface.isLoopback();
+        } catch (SocketException e) {
+            return false; // the interface went away between being listed and being asked
         }
     }
 
@@ -215,27 +259,26 @@ public class SoodDiscoveryClient {
         }
     }
 
-    /** Reads every pending datagram off one channel, reporting new cores to the listener. */
-    private void drain(DatagramChannel channel, ByteBuffer buffer, Set<String> seenUniqueIds, CoreListener listener) {
-        int consecutiveErrors = 0;
-        while (true) {
+    /**
+     * Reads the datagrams pending on one channel — at most {@link #MAX_DATAGRAMS_PER_DRAIN}, the rest after the
+     * next select — and reports new cores to the listener. Returns {@code false} once the listener has ended the
+     * sweep.
+     */
+    private boolean drain(DatagramChannel channel, ByteBuffer buffer, Set<String> seenUniqueIds,
+            CoreListener listener) {
+        for (int i = 0; i < MAX_DATAGRAMS_PER_DRAIN; i++) {
             buffer.clear();
             SocketAddress source;
             try {
                 source = channel.receive(buffer);
             } catch (IOException e) {
-                // e.g. an ICMP port-unreachable of an earlier broadcast surfacing here on Windows; each
-                // receive call consumes one pending error, so continuing makes progress — but a channel
-                // that fails persistently must not spin until the sweep deadline
+                // e.g. an ICMP port-unreachable of an earlier broadcast surfacing here on Windows; each receive
+                // call consumes one pending error
                 logger.trace("Receive on a discovery socket failed: {}", e.getMessage());
-                if (++consecutiveErrors >= 8) {
-                    return;
-                }
                 continue;
             }
-            consecutiveErrors = 0;
             if (source == null) {
-                return;
+                return true;
             }
             buffer.flip();
             byte[] datagram = new byte[buffer.remaining()];
@@ -244,11 +287,14 @@ public class SoodDiscoveryClient {
                 continue;
             }
             DiscoveredCore core = parseResponse(datagram, inetSource.getAddress().getHostAddress());
-            if (core != null && seenUniqueIds.add(core.getUniqueId())) {
+            if (core != null && seenUniqueIds.add(core.uniqueId())) {
                 logger.debug("Discovered {}", core);
-                listener.coreDiscovered(core);
+                if (!listener.coreDiscovered(core)) {
+                    return false;
+                }
             }
         }
+        return true;
     }
 
     /**
@@ -291,17 +337,11 @@ public class SoodDiscoveryClient {
         if (httpPort < 1 || httpPort > 65535) {
             return null;
         }
-        String host = sourceHost;
-        if (message.getProperties().containsKey(SoodProtocol.PROP_REPLY_ADDRESS)) {
-            String replyAddress = message.getProperty(SoodProtocol.PROP_REPLY_ADDRESS);
-            if (replyAddress != null) {
-                if (replyAddress.isEmpty()) {
-                    return null;
-                }
-                host = replyAddress;
-            }
+        String replyAddress = message.getProperty(SoodProtocol.PROP_REPLY_ADDRESS);
+        if (replyAddress != null && replyAddress.isEmpty()) {
+            return null;
         }
-        return new DiscoveredCore(uniqueId, host, httpPort, message.getProperty(SoodProtocol.PROP_NAME),
-                message.getProperty(SoodProtocol.PROP_DISPLAY_VERSION));
+        return new DiscoveredCore(uniqueId, replyAddress != null ? replyAddress : sourceHost, httpPort,
+                message.getProperty(SoodProtocol.PROP_NAME), message.getProperty(SoodProtocol.PROP_DISPLAY_VERSION));
     }
 }

@@ -25,10 +25,6 @@ public class MooRpcException extends Exception {
 
     private static final long serialVersionUID = 1L;
 
-    public MooRpcException(String message) {
-        super(message);
-    }
-
     public MooRpcException(String message, Throwable cause) {
         super(message, cause);
     }

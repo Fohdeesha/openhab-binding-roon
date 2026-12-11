@@ -49,7 +49,6 @@ public final class MooMessage {
     static final String HEADER_CONTENT_LENGTH = "Content-Length";
     static final String HEADER_CONTENT_TYPE = "Content-Type";
 
-    private final int version;
     private final MooVerb verb;
     private final @Nullable String service;
     private final String name;
@@ -59,7 +58,6 @@ public final class MooMessage {
     private final byte @Nullable [] body;
 
     private MooMessage(Builder builder) {
-        this.version = builder.version;
         this.verb = builder.verb;
         this.service = builder.service;
         this.name = builder.name;
@@ -100,11 +98,6 @@ public final class MooMessage {
      */
     public static Builder complete(String name) {
         return new Builder(MooVerb.COMPLETE, null, name);
-    }
-
-    /** Returns the protocol version from the first line of the frame; {@code 1} for every Roon release so far. */
-    public int getVersion() {
-        return version;
     }
 
     /** Returns the message verb. */
@@ -190,21 +183,21 @@ public final class MooMessage {
         if (!(obj instanceof MooMessage other)) {
             return false;
         }
-        return version == other.version && verb == other.verb && requestId == other.requestId
-                && Objects.equals(service, other.service) && name.equals(other.name) && headers.equals(other.headers)
+        return verb == other.verb && requestId == other.requestId && Objects.equals(service, other.service)
+                && name.equals(other.name) && headers.equals(other.headers)
                 && Objects.equals(contentType, other.contentType) && Arrays.equals(body, other.body);
     }
 
     @Override
     public int hashCode() {
-        return 31 * Objects.hash(version, verb, service, name, requestId, headers, contentType) + Arrays.hashCode(body);
+        return 31 * Objects.hash(verb, service, name, requestId, headers, contentType) + Arrays.hashCode(body);
     }
 
     @Override
     public String toString() {
         // deliberately omits the body content: bodies can be megabytes of binary image data
-        StringBuilder text = new StringBuilder("MOO/").append(version).append(' ').append(verb).append(' ')
-                .append(getPath()).append(" [id=").append(requestId);
+        StringBuilder text = new StringBuilder("MOO/1 ").append(verb).append(' ').append(getPath()).append(" [id=")
+                .append(requestId);
         byte[] body = this.body;
         if (body != null) {
             text.append(", ").append(contentType).append(", ").append(body.length).append(" bytes");
@@ -219,7 +212,6 @@ public final class MooMessage {
      */
     public static final class Builder {
 
-        private int version = 1;
         private final MooVerb verb;
         private final @Nullable String service;
         private final String name;
@@ -243,21 +235,6 @@ public final class MooMessage {
             this.verb = verb;
             this.service = service;
             this.name = name;
-        }
-
-        /**
-         * Overrides the protocol version written to the first line. Defaults to {@code 1}, which is correct for
-         * every message we originate; the decoder uses this to preserve whatever version a frame declared.
-         *
-         * @param version the version, at least {@code 0}
-         * @return this builder
-         */
-        public Builder version(int version) {
-            if (version < 0) {
-                throw new IllegalArgumentException("version must not be negative: " + version);
-            }
-            this.version = version;
-            return this;
         }
 
         /**

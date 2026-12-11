@@ -5,6 +5,7 @@
 
 	<type>binding</type>
 	<name>Roon Binding</name>
-	<description>This is the binding for Roon.</description>
+	<description>Controls Roon: playback, now-playing metadata and album art per zone, volume and mute per output.</description>
+	<connection>local</connection>
 
 </addon:addon>

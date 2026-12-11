@@ -19,11 +19,9 @@ import org.openhab.binding.roon.internal.api.RoonOutput;
 import org.openhab.binding.roon.internal.api.RoonTransport;
 import org.openhab.binding.roon.internal.api.RoonTransportListener;
 import org.openhab.binding.roon.internal.api.RoonVolume;
-import org.openhab.binding.roon.internal.api.RoonZone;
 import org.openhab.core.library.types.IncreaseDecreaseType;
 import org.openhab.core.library.types.OnOffType;
 import org.openhab.core.library.types.PercentType;
-import org.openhab.core.thing.Bridge;
 import org.openhab.core.thing.ChannelUID;
 import org.openhab.core.thing.Thing;
 import org.openhab.core.thing.ThingStatus;
@@ -48,7 +46,8 @@ import org.slf4j.LoggerFactory;
  * output has no volume control at all and shows both channels as undefined, an {@code incremental} one has no
  * absolute scale. Everything else goes out as commanded — the core is the authority on what an output can do,
  * and answers {@code Success} even for a mute it ignores (observed live on a fixed-volume output), which is
- * why such a command re-renders the true state afterwards.
+ * why such a command re-renders the true state afterwards. Renders work as in {@link RoonZoneHandler}: every
+ * prompt runs {@link #refresh}, which reads the Bridge status and the mirror afresh under a lock.
  *
  * @author Fohdeesha - Initial contribution
  */
@@ -57,8 +56,9 @@ public class RoonOutputHandler extends BaseThingHandler implements RoonTransport
 
     private final Logger logger = LoggerFactory.getLogger(RoonOutputHandler.class);
 
-    private @Nullable String outputId; // set in initialize()
-    private @Nullable RoonTransport transport; // set while initialized under a working Bridge
+    private volatile @Nullable String outputId; // set in initialize()
+    private volatile @Nullable RoonTransport transport; // set while initialized under a working Bridge
+    private final Object renderLock = new Object(); // guards every render
 
     public RoonOutputHandler(Thing thing) {
         super(thing);
@@ -73,7 +73,7 @@ public class RoonOutputHandler extends BaseThingHandler implements RoonTransport
                     "Configure the output's id (use discovery)");
             return;
         }
-        RoonTransport transport = transportFromBridge();
+        RoonTransport transport = RoonCoreBridgeHandler.transportOf(getBridge());
         this.transport = transport;
         if (transport == null) {
             updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.BRIDGE_UNINITIALIZED,
@@ -117,7 +117,7 @@ public class RoonOutputHandler extends BaseThingHandler implements RoonTransport
                         // live-observed: the core answers Success yet ignores a mute on an output
                         // without a volume control, so no event will correct the framework's
                         // optimistic ON/OFF — put the true state back
-                        renderFromMirror();
+                        refresh();
                     }
                 } else {
                     logger.debug("Ignoring command {} on {}: not a mute command", command, channelUID);
@@ -138,7 +138,7 @@ public class RoonOutputHandler extends BaseThingHandler implements RoonTransport
                 logger.warn("Ignoring volume {} on {}: the output has no absolute volume scale", percent, channelUID);
                 // the framework has optimistically shown the commanded percent; put the real state back,
                 // since no output event will arrive to do it
-                renderFromMirror();
+                refresh();
                 return;
             }
             transport.setVolume(outputId, value);
@@ -151,102 +151,64 @@ public class RoonOutputHandler extends BaseThingHandler implements RoonTransport
             transport.setMute(outputId, onOff == OnOffType.OFF);
             // the framework has optimistically shown 0/100; the level did not change, so put it back —
             // the outputs stream corrects only the mute flag, and only when it actually changed
-            renderFromMirror();
+            refresh();
         } else {
             logger.debug("Ignoring command {} on {}: not a volume command", command, channelUID);
         }
     }
 
-    /** Re-renders the mirror's current state onto the channels, undoing an optimistic framework update. */
-    private void renderFromMirror() {
-        RoonTransport transport = this.transport;
-        String outputId = this.outputId;
-        if (transport == null || outputId == null) {
-            return;
-        }
-        RoonOutput output = transport.getOutput(outputId);
-        if (output != null) {
-            updateOutputChannels(output);
-        }
-    }
-
     @Override
     public void bridgeStatusChanged(ThingStatusInfo bridgeStatusInfo) {
-        if (bridgeStatusInfo.getStatus() == ThingStatus.OFFLINE) {
-            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.BRIDGE_OFFLINE);
-        } else {
-            // the Bridge is up again; whether this output is back too is the mirror's call
-            refresh();
-        }
+        refresh();
     }
 
-    private @Nullable RoonTransport transportFromBridge() {
-        Bridge bridge = getBridge();
-        if (bridge == null) {
-            return null;
-        }
-        return bridge.getHandler() instanceof RoonCoreBridgeHandler coreHandler ? coreHandler.getTransport() : null;
-    }
-
-    /** Renders the mirror's current knowledge of the output: its state, or its absence. */
+    /** Renders the output as the Bridge and the mirror know it now: its state, its absence, or nothing at all. */
     private void refresh() {
         RoonTransport transport = this.transport;
         String outputId = this.outputId;
         if (transport == null || outputId == null) {
             return;
         }
-        RoonOutput output = transport.getOutput(outputId);
-        if (output != null) {
+        synchronized (renderLock) {
+            if (!RoonCoreBridgeHandler.isConnected(getBridge(), transport)) {
+                // a core that is not connected reports no outputs at all, which says nothing about this one
+                updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.BRIDGE_OFFLINE);
+                return;
+            }
+            RoonOutput output = transport.getOutput(outputId);
+            if (output == null) {
+                updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.GONE, "The core does not report this output");
+                return;
+            }
             updateStatus(ThingStatus.ONLINE);
-            updateOutputChannels(output);
-        } else {
-            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR,
-                    "The core does not report this output");
+            RoonVolume volume = output.getVolume();
+            Integer percent = volume == null ? null : volume.asPercent();
+            updateState(RoonBindingConstants.CHANNEL_VOLUME,
+                    percent == null ? UnDefType.UNDEF : new PercentType(percent));
+            updateState(RoonBindingConstants.CHANNEL_MUTE,
+                    volume == null ? UnDefType.UNDEF : OnOffType.from(volume.isMuted()));
         }
     }
 
-    // RoonTransportListener — called for every output; each handler picks out its own
-
-    @Override
-    public void zoneUpdated(RoonZone zone) {
-        // zones are the zone Things' concern
-    }
-
-    @Override
-    public void zoneSeekChanged(RoonZone zone) {
-        // zones are the zone Things' concern
-    }
-
-    @Override
-    public void zoneRemoved(String zoneId) {
-        // zones are the zone Things' concern
-    }
+    // RoonTransportListener — called for every output, each handler picks out its own; zones are the zone
+    // Things' concern. An event only prompts the render, which reads the mirror afresh.
 
     @Override
     public void outputUpdated(RoonOutput output) {
         if (output.getOutputId().equals(outputId)) {
-            updateStatus(ThingStatus.ONLINE);
-            updateOutputChannels(output);
+            refresh();
         }
     }
 
     @Override
     public void outputRemoved(String removedOutputId) {
         if (removedOutputId.equals(outputId)) {
-            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.GONE, "The core no longer reports this output");
+            refresh();
         }
     }
 
     @Override
     public void cleared() {
-        updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR, "Connection to the core lost");
-    }
-
-    private void updateOutputChannels(RoonOutput output) {
-        RoonVolume volume = output.getVolume();
-        Integer percent = volume == null ? null : volume.asPercent();
-        updateState(RoonBindingConstants.CHANNEL_VOLUME, percent == null ? UnDefType.UNDEF : new PercentType(percent));
-        updateState(RoonBindingConstants.CHANNEL_MUTE,
-                volume == null ? UnDefType.UNDEF : OnOffType.from(volume.isMuted()));
+        refresh();
     }
 }

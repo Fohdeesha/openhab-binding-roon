@@ -118,8 +118,6 @@ public final class SoodCodec {
             String value;
             if (valueLength == NULL_VALUE_LENGTH) {
                 value = null;
-            } else if (valueLength == 0) {
-                value = "";
             } else {
                 if (valueLength > packet.length - pos) {
                     throw new SoodDecodeException("Property value truncated by the end of the datagram");

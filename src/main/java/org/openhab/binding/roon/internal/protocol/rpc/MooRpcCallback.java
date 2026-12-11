@@ -26,6 +26,7 @@ import org.eclipse.jdt.annotation.NonNullByDefault;
  * @author Fohdeesha - Initial contribution
  */
 @NonNullByDefault
+@FunctionalInterface
 public interface MooRpcCallback {
 
     /**
@@ -37,7 +38,9 @@ public interface MooRpcCallback {
 
     /**
      * Called when the connection dies while the exchange is still open. The exchange is over; no further
-     * callbacks follow.
+     * callbacks follow. Does nothing unless overridden: most exchanges have nothing to clean up, as the
+     * session's own end reports the lost connection.
      */
-    void onConnectionLost();
+    default void onConnectionLost() {
+    }
 }

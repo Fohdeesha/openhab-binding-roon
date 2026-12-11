@@ -59,17 +59,24 @@ public class RoonCoreDiscoveryService extends AbstractDiscoveryService {
     private static final long BACKGROUND_INTERVAL_SECONDS = 60;
 
     private final Logger logger = LoggerFactory.getLogger(RoonCoreDiscoveryService.class);
-    private final SoodDiscoveryClient client = new SoodDiscoveryClient();
+    private final SoodDiscoveryClient client;
 
     private @Nullable ScheduledFuture<?> backgroundJob;
 
     public RoonCoreDiscoveryService() {
+        this(new SoodDiscoveryClient());
+    }
+
+    // package-private so tests can stand in for the network
+    RoonCoreDiscoveryService(SoodDiscoveryClient client) {
         super(Set.of(THING_TYPE_CORE), SCAN_TIMEOUT_SECONDS, true);
+        this.client = client;
     }
 
     @Override
     protected void startScan() {
-        sweep();
+        // a sweep takes seconds, and whoever asks for a scan — a REST request, typically — is owed a prompt return
+        scheduler.execute(this::sweep);
     }
 
     @Override
@@ -96,26 +103,31 @@ public class RoonCoreDiscoveryService extends AbstractDiscoveryService {
         }
     }
 
-    private void sweep() {
+    // package-private so tests can run one sweep
+    void sweep() {
         try {
-            client.sweep(SWEEP_DURATION, core -> thingDiscovered(toDiscoveryResult(core)));
-        } catch (IOException e) {
-            logger.debug("SOOD discovery sweep failed: {}", e.getMessage());
+            client.sweep(SWEEP_DURATION, core -> {
+                thingDiscovered(toDiscoveryResult(core));
+                return true;
+            });
+        } catch (IOException | RuntimeException e) {
+            // nothing may escape: a run that throws would end the background job for good
+            logger.debug("SOOD discovery sweep failed: {}", e.toString());
         }
     }
 
     /** Maps one discovered core to the inbox entry offered for it. */
     static DiscoveryResult toDiscoveryResult(DiscoveredCore core) {
         // a Roon unique id is a UUID, which is already a valid UID segment; anything else is made one
-        ThingUID thingUID = new ThingUID(THING_TYPE_CORE, core.getUniqueId().replaceAll("[^A-Za-z0-9_-]", "-"));
+        ThingUID thingUID = new ThingUID(THING_TYPE_CORE, core.uniqueId().replaceAll("[^A-Za-z0-9_-]", "-"));
         Map<String, Object> properties = new LinkedHashMap<>();
-        properties.put(CONFIG_UNIQUE_ID, core.getUniqueId());
-        properties.put(PROPERTY_LAST_SEEN_ADDRESS, core.getHost() + ":" + core.getHttpPort());
-        String displayName = core.getDisplayName();
+        properties.put(CONFIG_UNIQUE_ID, core.uniqueId());
+        properties.put(PROPERTY_LAST_SEEN_ADDRESS, core.host() + ":" + core.httpPort());
+        String displayName = core.displayName();
         if (displayName != null) {
             properties.put(PROPERTY_DISPLAY_NAME, displayName);
         }
-        String displayVersion = core.getDisplayVersion();
+        String displayVersion = core.displayVersion();
         if (displayVersion != null) {
             properties.put(PROPERTY_DISPLAY_VERSION, displayVersion);
         }

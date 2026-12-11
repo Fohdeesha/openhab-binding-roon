@@ -16,7 +16,8 @@ import org.eclipse.jdt.annotation.NonNullByDefault;
 
 /**
  * Receives {@link RoonTransport}'s state changes. Calls arrive on the session's receive thread and must not
- * block; a listener outlives sessions — it keeps receiving across reconnects without re-registering.
+ * block; a listener outlives sessions — it keeps receiving across reconnects without re-registering. Every
+ * event defaults to doing nothing, so a listener implements just the ones it acts on.
  *
  * @author Fohdeesha - Initial contribution
  */
@@ -28,7 +29,8 @@ public interface RoonTransportListener {
      *
      * @param zone the zone's state
      */
-    void zoneUpdated(RoonZone zone);
+    default void zoneUpdated(RoonZone zone) {
+    }
 
     /**
      * A playing zone's position ticked — this fires about once a second per playing zone, so listeners that
@@ -36,32 +38,37 @@ public interface RoonTransportListener {
      *
      * @param zone the zone's state with the tick applied
      */
-    void zoneSeekChanged(RoonZone zone);
+    default void zoneSeekChanged(RoonZone zone) {
+    }
 
     /**
      * A zone is gone — its device vanished, or a regrouping dissolved it.
      *
      * @param zoneId the id the zone had
      */
-    void zoneRemoved(String zoneId);
+    default void zoneRemoved(String zoneId) {
+    }
 
     /**
      * An output appeared or changed; volume changes arrive this way.
      *
      * @param output the output's state
      */
-    void outputUpdated(RoonOutput output);
+    default void outputUpdated(RoonOutput output) {
+    }
 
     /**
      * An output is gone.
      *
      * @param outputId the id the output had
      */
-    void outputRemoved(String outputId);
+    default void outputRemoved(String outputId) {
+    }
 
     /**
      * The connection to the core is gone and the state with it: every zone and output previously reported is
      * no longer known. After a reconnect the state streams in again through the update events.
      */
-    void cleared();
+    default void cleared() {
+    }
 }

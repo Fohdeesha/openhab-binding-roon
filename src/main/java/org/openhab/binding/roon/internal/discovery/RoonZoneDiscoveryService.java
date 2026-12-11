@@ -72,16 +72,12 @@ public class RoonZoneDiscoveryService extends AbstractThingHandlerDiscoveryServi
         thingHandler.getTransport().removeListener(this);
     }
 
-    // RoonTransportListener — the mirror's changes stream into the inbox
+    // RoonTransportListener — the mirror's changes stream into the inbox; seek ticks and a lost connection say
+    // nothing about which zones and outputs exist, so those events are left alone
 
     @Override
     public void zoneUpdated(RoonZone zone) {
         thingDiscovered(toZoneResult(thingHandler.getThing().getUID(), zone));
-    }
-
-    @Override
-    public void zoneSeekChanged(RoonZone zone) {
-        // a ticking position changes nothing about the zone's existence
     }
 
     @Override
@@ -97,11 +93,6 @@ public class RoonZoneDiscoveryService extends AbstractThingHandlerDiscoveryServi
     @Override
     public void outputRemoved(String outputId) {
         thingRemoved(outputThingUID(thingHandler.getThing().getUID(), outputId));
-    }
-
-    @Override
-    public void cleared() {
-        // losing the connection says nothing about which zones exist; the inbox keeps what it has
     }
 
     // static mapping, kept framework-free for the tests

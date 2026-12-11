@@ -15,8 +15,8 @@ package org.openhab.binding.roon.internal.api;
 import org.eclipse.jdt.annotation.NonNullByDefault;
 
 /**
- * The transport control actions a zone accepts. This is the complete vocabulary of the {@code control}
- * endpoint; the wire names are protocol constants.
+ * The transport control actions the binding sends to a zone; the wire names are protocol constants. (The
+ * {@code control} endpoint also takes {@code playpause}, a toggle the binding has no use for.)
  *
  * @author Fohdeesha - Initial contribution
  */
@@ -27,8 +27,6 @@ public enum RoonControl {
     PLAY("play"),
     /** If playing or loading, pause playback. */
     PAUSE("pause"),
-    /** Toggle between the two states above. */
-    PLAY_PAUSE("playpause"),
     /** Stop playback and release the audio device immediately. */
     STOP("stop"),
     /** Go to the start of the current track, or to the previous track. */

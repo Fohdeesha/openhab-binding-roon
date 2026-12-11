@@ -49,6 +49,8 @@ public final class MooCodec {
     private static final byte LINE_FEED = '\n';
     /** Cap on quoted offending input in exception messages, so a malformed megabyte frame stays loggable. */
     private static final int MAX_QUOTED = 120;
+    /** Real frames carry three or four headers; a frame of millions of tiny ones would cost hundreds of MB. */
+    private static final int MAX_HEADERS = 64;
 
     private MooCodec() {
     }
@@ -61,8 +63,7 @@ public final class MooCodec {
      */
     public static byte[] encode(MooMessage message) {
         StringBuilder head = new StringBuilder(96);
-        head.append("MOO/").append(message.getVersion()).append(' ').append(message.getVerb().name()).append(' ')
-                .append(message.getPath()).append('\n');
+        head.append("MOO/1 ").append(message.getVerb().name()).append(' ').append(message.getPath()).append('\n');
         head.append(MooMessage.HEADER_REQUEST_ID).append(": ").append(message.getRequestId()).append('\n');
         message.getHeaders().forEach((name, value) -> head.append(name).append(": ").append(value).append('\n'));
         byte[] body = message.getBody();
@@ -103,6 +104,7 @@ public final class MooCodec {
         String contentType = null;
         int lineStart = firstLineEnd + 1;
         int bodyStart = -1;
+        int headerCount = 0;
         while (bodyStart < 0) {
             int lineEnd = indexOfLineFeed(frame, lineStart);
             if (lineEnd < 0) {
@@ -111,6 +113,9 @@ public final class MooCodec {
             if (lineEnd == lineStart) {
                 bodyStart = lineEnd + 1;
                 continue;
+            }
+            if (++headerCount > MAX_HEADERS) {
+                throw new MooDecodeException("More than " + MAX_HEADERS + " headers");
             }
             String line = text(frame, lineStart, lineEnd);
             int colon = line.indexOf(':');
@@ -145,7 +150,7 @@ public final class MooCodec {
                 throw new MooDecodeException("Data after the headers but no Content-Length header");
             }
         } else if (contentLength > 0) {
-            if (contentType == null) {
+            if (contentType == null || contentType.isEmpty()) {
                 throw new MooDecodeException("Content-Length header without Content-Type");
             }
             if (contentLength > frame.length - bodyStart) {
@@ -167,7 +172,8 @@ public final class MooCodec {
         if (versionEnd < 0) {
             throw new MooDecodeException("Malformed first line: " + excerpt(line));
         }
-        int version = parseNonNegative("version", line.substring(4, versionEnd));
+        // the version is always 1, and the first-party parser ignores it; it only has to be a number
+        parseNonNegative("version", line.substring(4, versionEnd));
         int verbEnd = line.indexOf(' ', versionEnd + 1);
         if (verbEnd < 0) {
             throw new MooDecodeException("Malformed first line: " + excerpt(line));
@@ -189,7 +195,7 @@ public final class MooCodec {
         } else {
             builder = MooMessage.complete(path);
         }
-        return builder.version(version);
+        return builder;
     }
 
     private static int parseNonNegative(String what, String value) throws MooDecodeException {

@@ -34,18 +34,15 @@ public final class RoonZoneSettings {
 
     private final @Nullable String loop;
     private final boolean shuffle;
-    private final boolean autoRadio;
 
-    RoonZoneSettings(@Nullable String loop, boolean shuffle, boolean autoRadio) {
+    RoonZoneSettings(@Nullable String loop, boolean shuffle) {
         this.loop = loop;
         this.shuffle = shuffle;
-        this.autoRadio = autoRadio;
     }
 
     /** Parses a {@code settings} object. */
     static RoonZoneSettings fromJson(JsonObject json) {
-        return new RoonZoneSettings(JsonFields.string(json, "loop"), JsonFields.bool(json, "shuffle", false),
-                JsonFields.bool(json, "auto_radio", false));
+        return new RoonZoneSettings(JsonFields.string(json, "loop"), JsonFields.bool(json, "shuffle"));
     }
 
     /** Returns the loop mode: {@code disabled}, {@code loop}, or {@code loop_one}; {@code null} if unstated. */
@@ -58,13 +55,8 @@ public final class RoonZoneSettings {
         return shuffle;
     }
 
-    /** Returns whether Roon Radio takes over when the queue runs out. */
-    public boolean isAutoRadio() {
-        return autoRadio;
-    }
-
     @Override
     public String toString() {
-        return "RoonZoneSettings [loop=" + loop + ", shuffle=" + shuffle + ", autoRadio=" + autoRadio + "]";
+        return "RoonZoneSettings [loop=" + loop + ", shuffle=" + shuffle + "]";
     }
 }

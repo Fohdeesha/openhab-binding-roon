@@ -158,7 +158,6 @@ public class RoonTransportTest {
         RoonNowPlaying nowPlaying = zone.getNowPlaying();
         assertNotNull(nowPlaying);
         assertEquals(Long.valueOf(11), nowPlaying.getSeekPositionSeconds());
-        assertEquals(Long.valueOf(55), zone.getQueueTimeRemainingSeconds());
         assertEquals("Track", nowPlaying.getTitle(), "the patch touches nothing else");
         assertEquals(List.of("zone:1601aa", "seek:1601aa"), listener.events);
 
@@ -256,12 +255,16 @@ public class RoonTransportTest {
     }
 
     @Test
-    public void aRefusedSubscriptionIsLoggedNotFatal() {
+    public void aSubscriptionTheCoreEndsIsLoggedNotFatal() {
         attached();
-        // live-observed shape for a denied service: a bodyless terminal answer
+        session.stream("zones", "Subscribed", "{\"zones\":[{\"zone_id\":\"1601aa\",\"state\":\"paused\"}]}");
+        listener.events.clear();
+
+        // live-observed shape for a denied service: a bodyless terminal answer; the mirror keeps what it has
         session.callbackFor("zones")
                 .onResponse(RpcTestSupport.response(MooMessage.complete("Unauthorized").requestId(9).build()));
-        assertTrue(transport.getZones().isEmpty());
+        assertNotNull(transport.getZone("1601aa"));
+        assertTrue(transport.isAttached());
         assertTrue(listener.events.isEmpty());
     }
 
@@ -288,8 +291,7 @@ public class RoonTransportTest {
         attached();
         // the complete vocabulary of the control endpoint, pinned
         Map<RoonControl, String> wireNames = Map.of(RoonControl.PLAY, "play", RoonControl.PAUSE, "pause",
-                RoonControl.PLAY_PAUSE, "playpause", RoonControl.STOP, "stop", RoonControl.PREVIOUS, "previous",
-                RoonControl.NEXT, "next");
+                RoonControl.STOP, "stop", RoonControl.PREVIOUS, "previous", RoonControl.NEXT, "next");
         assertEquals(wireNames.size(), RoonControl.values().length, "every action must be pinned here");
         for (RoonControl action : RoonControl.values()) {
             session.requests.clear();

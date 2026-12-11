@@ -54,12 +54,11 @@ final class JsonFields {
         return element.getAsDouble();
     }
 
-    static boolean bool(JsonObject object, String name, boolean fallback) {
+    /** Returns the boolean field, or {@code false} when it is absent or not a boolean. */
+    static boolean bool(JsonObject object, String name) {
         JsonElement element = object.get(name);
-        if (element == null || !element.isJsonPrimitive() || !element.getAsJsonPrimitive().isBoolean()) {
-            return fallback;
-        }
-        return element.getAsBoolean();
+        return element != null && element.isJsonPrimitive() && element.getAsJsonPrimitive().isBoolean()
+                && element.getAsBoolean();
     }
 
     static @Nullable JsonObject object(JsonObject object, String name) {

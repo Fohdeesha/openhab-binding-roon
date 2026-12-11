@@ -16,10 +16,10 @@ import java.util.Set;
 
 import org.eclipse.jdt.annotation.NonNullByDefault;
 import org.eclipse.jdt.annotation.Nullable;
-import org.openhab.binding.roon.internal.discovery.SoodCoreLocator;
 import org.openhab.binding.roon.internal.handler.RoonCoreBridgeHandler;
 import org.openhab.binding.roon.internal.handler.RoonOutputHandler;
 import org.openhab.binding.roon.internal.handler.RoonZoneHandler;
+import org.openhab.binding.roon.internal.protocol.sood.SoodDiscoveryClient;
 import org.openhab.binding.roon.internal.transport.JettyRoonSessionOpener;
 import org.openhab.core.io.net.http.WebSocketFactory;
 import org.openhab.core.storage.Storage;
@@ -68,7 +68,7 @@ public class RoonHandlerFactory extends BaseThingHandlerFactory {
             Storage<String> tokenStorage = storageService.getStorage(RoonBindingConstants.TOKEN_STORAGE_NAME,
                     getClass().getClassLoader());
             return new RoonCoreBridgeHandler(bridge, new JettyRoonSessionOpener(webSocketFactory, displayVersion()),
-                    new SoodCoreLocator(), tokenStorage);
+                    new SoodDiscoveryClient()::locate, tokenStorage);
         }
         if (RoonBindingConstants.THING_TYPE_ZONE.equals(thing.getThingTypeUID())) {
             return new RoonZoneHandler(thing);

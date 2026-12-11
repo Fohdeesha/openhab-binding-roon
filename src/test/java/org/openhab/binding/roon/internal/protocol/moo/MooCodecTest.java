@@ -106,7 +106,6 @@ public class MooCodecTest {
         assertNull(message.getService());
         assertEquals("Success", message.getPath());
         assertEquals(7, message.getRequestId());
-        assertEquals(1, message.getVersion());
         assertFalse(message.hasBody());
         assertNull(message.getBody());
         assertNull(message.getContentType());
@@ -201,8 +200,19 @@ public class MooCodecTest {
     }
 
     @Test
-    public void decodePreservesDeclaredVersion() throws MooDecodeException {
-        assertEquals(2, decode("MOO/2 COMPLETE Success\nRequest-Id: 1\n\n").getVersion());
+    public void decodeAcceptsAnyDeclaredVersion() throws MooDecodeException {
+        // the first-party parser ignores the version number, and so do we: every frame is read the same way
+        assertEquals("Success", decode("MOO/2 COMPLETE Success\nRequest-Id: 1\n\n").getName());
+    }
+
+    @Test
+    public void tooManyHeadersAreRejected() {
+        // a frame may run to 16 MiB; one made of tiny distinct headers would otherwise build a map of millions
+        StringBuilder frame = new StringBuilder("MOO/1 COMPLETE Success\nRequest-Id: 1\n");
+        for (int i = 0; i < 64; i++) {
+            frame.append('h').append(i).append(": x\n");
+        }
+        assertThrows(MooDecodeException.class, () -> MooCodec.decode(bytes(frame + "\n")));
     }
 
     // ---- frames as observed from a live core (Roon 2.71 build 1683, 2026-08-26; identifying values replaced)
@@ -246,8 +256,7 @@ public class MooCodecTest {
                         .jsonBody("{\"subscription_key\":0}").build(), //
                 MooMessage.continuation("Changed").requestId(2).jsonBody("{\"title\":\"Jóga 🎵\"}").build(), //
                 MooMessage.complete("Success").requestId(3).body(new byte[] { 0, 10, -1 }, "image/png").build(), //
-                MooMessage.continuation("Changed").requestId(4).header("Logging", "quiet").jsonBody("{}").build(), //
-                MooMessage.complete("Success").requestId(5).version(2).build());
+                MooMessage.continuation("Changed").requestId(4).header("Logging", "quiet").jsonBody("{}").build());
         for (MooMessage original : messages) {
             MooMessage decoded = MooCodec.decode(MooCodec.encode(original));
             assertEquals(original, decoded);
@@ -276,6 +285,7 @@ public class MooCodecTest {
             "MOO/1 COMPLETE Success\nRequest-Id: 1\nContent-Type: application/json\n\n", // type without length
             "MOO/1 COMPLETE Success\nRequest-Id: 1\n\ntrailing", // data after headers but no Content-Length
             "MOO/1 COMPLETE Success\nRequest-Id: 1\nContent-Length: 5\n\nhello", // length without type
+            "MOO/1 COMPLETE Success\nRequest-Id: 1\nContent-Length: 2\nContent-Type:\n\n{}", // empty type
             "MOO/1 COMPLETE Success\nRequest-Id: 1\nContent-Length: 10\nContent-Type: application/json\n\nshort", // truncated
             "MOO/1 COMPLETE Success\nRequest-Id: 1\nContent-Length: x\nContent-Type: application/json\n\nhello", // bad
                                                                                                                  // length
@@ -306,7 +316,6 @@ public class MooCodecTest {
         assertThrows(IllegalArgumentException.class, () -> MooMessage.request("svc", "bad\nname"));
         assertThrows(IllegalArgumentException.class, () -> MooMessage.complete("bad\nname"));
         assertThrows(IllegalArgumentException.class, () -> MooMessage.complete("Success").requestId(-1));
-        assertThrows(IllegalArgumentException.class, () -> MooMessage.complete("Success").version(-1));
         assertThrows(IllegalStateException.class, () -> MooMessage.complete("Success").build());
         assertThrows(IllegalArgumentException.class,
                 () -> MooMessage.complete("Success").requestId(1).body(new byte[0], "image/png"));

@@ -48,11 +48,6 @@ public final class MooIncomingRequest {
         return message.getName();
     }
 
-    /** Returns the underlying message. */
-    public MooMessage getMessage() {
-        return message;
-    }
-
     /**
      * Answers with a terminal {@code COMPLETE}, ending the exchange.
      *
@@ -61,18 +56,7 @@ public final class MooIncomingRequest {
      * @throws IOException if the connection cannot send
      */
     public void sendComplete(String name, @Nullable JsonObject body) throws IOException {
-        connection.sendResponse(MooMessage.complete(name), message.getRequestId(), body);
-    }
-
-    /**
-     * Answers with a non-final {@code CONTINUE}; the exchange stays open.
-     *
-     * @param name the response name, e.g. {@code Changed}
-     * @param body the JSON body, or {@code null} for a bodyless response
-     * @throws IOException if the connection cannot send
-     */
-    public void sendContinue(String name, @Nullable JsonObject body) throws IOException {
-        connection.sendResponse(MooMessage.continuation(name), message.getRequestId(), body);
+        connection.sendComplete(message.getRequestId(), name, body);
     }
 
     @Override

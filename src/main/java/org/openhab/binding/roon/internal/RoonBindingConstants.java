@@ -31,10 +31,9 @@ public class RoonBindingConstants {
     public static final ThingTypeUID THING_TYPE_ZONE = new ThingTypeUID(BINDING_ID, "zone");
     public static final ThingTypeUID THING_TYPE_OUTPUT = new ThingTypeUID(BINDING_ID, "output");
 
-    // Bridge configuration parameter names, matching OH-INF/thing/thing-types.xml
+    // Bridge configuration parameter, matching OH-INF/thing/thing-types.xml; also the Bridge's representation
+    // property, which the handler sets as a Thing property once it knows the core's id
     public static final String CONFIG_UNIQUE_ID = "uniqueId";
-    public static final String CONFIG_HOST = "host";
-    public static final String CONFIG_PORT = "port";
 
     // Zone and output Thing configuration parameter names, matching OH-INF/thing/thing-types.xml
     public static final String CONFIG_ZONE_ID = "zoneId";
@@ -62,7 +61,6 @@ public class RoonBindingConstants {
     public static final String PROPERTY_DISPLAY_NAME = "displayName";
     public static final String PROPERTY_DISPLAY_VERSION = "displayVersion";
     public static final String PROPERTY_LAST_SEEN_ADDRESS = "lastSeenAddress";
-    public static final String PROPERTY_CORE_ID = "coreId";
 
     /** The standard port of a core's HTTP/WebSocket API endpoint. */
     public static final int DEFAULT_HTTP_PORT = 9330;

@@ -12,10 +12,12 @@
  */
 package org.openhab.binding.roon.internal.transport;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -69,6 +71,31 @@ public class JettyMooTransportConnectorTest {
         Session lateSession = mock(Session.class);
         transport.onWebSocketConnect(lateSession);
         verify(lateSession).disconnect();
+    }
+
+    @Test
+    public void theEndpointUriCarriesNamesAndAddressesOfEveryKind() throws Exception {
+        when(client.connect(any(), any(URI.class))).thenReturn(CompletableFuture.completedFuture(mock(Session.class)));
+        JettyMooTransportConnector connector = new JettyMooTransportConnector(client, 5);
+        ArgumentCaptor<URI> uri = ArgumentCaptor.forClass(URI.class);
+
+        connector.connect("192.168.1.25", 9330, listener);
+        connector.connect("roon-core.lan", 9331, listener);
+        connector.connect("2001:db8::5", 9330, listener); // an IPv6 literal needs brackets in a URI
+
+        verify(client, org.mockito.Mockito.times(3)).connect(any(), uri.capture());
+        assertEquals(java.util.List.of("ws://192.168.1.25:9330/api", "ws://roon-core.lan:9331/api",
+                "ws://[2001:db8::5]:9330/api"), uri.getAllValues().stream().map(URI::toString).toList());
+    }
+
+    @Test
+    public void aHostNoUriCanCarryIsAnIOExceptionAndNothingIsDialed() throws Exception {
+        JettyMooTransportConnector connector = new JettyMooTransportConnector(client, 0);
+
+        // a port typed into the host field, and a name with a character host names may not contain
+        assertThrows(IOException.class, () -> connector.connect("192.168.1.5:9330", 9330, listener));
+        assertThrows(IOException.class, () -> connector.connect("roon_core", 9330, listener));
+        verify(client, never()).connect(any(), any(URI.class));
     }
 
     @Test

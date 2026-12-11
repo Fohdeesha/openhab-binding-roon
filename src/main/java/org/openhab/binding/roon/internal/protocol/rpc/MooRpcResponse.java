@@ -35,8 +35,6 @@ public final class MooRpcResponse {
 
     /** Response name the core uses for a granted request. */
     public static final String NAME_SUCCESS = "Success";
-    /** Response name the core uses when the request needs an authorization it does not have. */
-    public static final String NAME_UNAUTHORIZED = "Unauthorized";
     /** Response name the core uses for a request it does not understand. */
     public static final String NAME_INVALID_REQUEST = "InvalidRequest";
 

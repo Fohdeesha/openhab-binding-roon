@@ -44,10 +44,11 @@ import com.google.gson.JsonObject;
  *
  * <p>
  * Mirroring the first-party client, protocol confusion is fatal for the connection rather than ignored: an
- * undecodable frame, a response for an unknown (or already completed) request id, or a failing send all abort
- * the transport. A Roon core that has received a bad frame goes silent while keeping the socket open, so
- * limping on after confusion only produces an unusable half-dead session; the recovery for everything is a
- * fresh connection.
+ * undecodable frame, a response for an unknown (or already completed) request id, a response callback that
+ * throws, or an answer to the core that cannot be sent all abort the transport. A Roon core that has received a
+ * bad frame goes silent while keeping the socket open, so limping on after confusion only produces an unusable
+ * half-dead session; the recovery for everything is a fresh connection. A request of ours that cannot be sent is
+ * the caller's to handle — a transport that no longer sends is on its way down and reports that itself.
  *
  * <p>
  * All callbacks — response callbacks, incoming request handlers and the closed listener — run on the
@@ -170,14 +171,14 @@ public final class MooRpcConnection implements MooTransportListener {
         return requestId;
     }
 
-    /** Sends a response to a request the core made; used by {@link MooIncomingRequest}. */
-    void sendResponse(MooMessage.Builder response, int requestId, @Nullable JsonObject body) throws IOException {
+    /** Answers a request the core made with its terminal {@code COMPLETE}; used by {@link MooIncomingRequest}. */
+    void sendComplete(int requestId, String name, @Nullable JsonObject body) throws IOException {
         synchronized (stateLock) {
             if (closed) {
                 throw new IOException("connection is closed");
             }
         }
-        response.requestId(requestId);
+        MooMessage.Builder response = MooMessage.complete(name).requestId(requestId);
         if (body != null) {
             response.jsonBody(body.toString());
         }
@@ -192,13 +193,6 @@ public final class MooRpcConnection implements MooTransportListener {
      */
     public long getLastReceivedNanos() {
         return lastReceivedNanos;
-    }
-
-    /** Returns whether the connection is (already) down. */
-    public boolean isClosed() {
-        synchronized (stateLock) {
-            return closed;
-        }
     }
 
     /**

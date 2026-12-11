@@ -51,7 +51,7 @@ import com.google.gson.JsonObject;
  * bodies whose keys say what happened. {@code zones_added}, {@code zones_changed} and the like carry complete
  * replacement objects — a zone that stopped playing loses its {@code now_playing} only if the whole object is
  * replaced, so merging would serve stale metadata. The exception is {@code zones_seek_changed}, which resends
- * just the ticking position fields and patches the cached zone. {@code zones_removed}/{@code outputs_removed}
+ * just the ticking position and patches the cached zone. {@code zones_removed}/{@code outputs_removed}
  * carry bare id arrays. Unknown keys are logged and skipped, never fatal: they appear whenever a Roon release
  * extends the protocol.
  *
@@ -126,8 +126,8 @@ public final class RoonTransport {
         if (hadState) {
             dispatch(List.of(RoonTransportListener::cleared));
         }
-        subscribe(newSession, SUBSCRIPTION_ZONES, response -> onSubscriptionResponse(newSession, true, response));
-        subscribe(newSession, SUBSCRIPTION_OUTPUTS, response -> onSubscriptionResponse(newSession, false, response));
+        subscribe(newSession, SUBSCRIPTION_ZONES, true);
+        subscribe(newSession, SUBSCRIPTION_OUTPUTS, false);
     }
 
     /** Drops the mirrored session and empties the mirror. */
@@ -141,6 +141,13 @@ public final class RoonTransport {
         }
         if (hadState) {
             dispatch(List.of(RoonTransportListener::cleared));
+        }
+    }
+
+    /** Returns whether a session is attached: without one the mirror is empty because nothing is connected. */
+    public boolean isAttached() {
+        synchronized (lock) {
+            return session != null;
         }
     }
 
@@ -259,7 +266,7 @@ public final class RoonTransport {
 
     /**
      * Moves an output's volume by whole device steps — the only volume change an {@code incremental} control
-     * understands, and one native step ({@link RoonVolume#getStep}) each on the other scales.
+     * understands, and one native step each on the other scales.
      *
      * @param outputId the output to adjust
      * @param steps how many steps to move; negative steps down
@@ -341,7 +348,7 @@ public final class RoonTransport {
                 }
             });
         } catch (IOException e) {
-            // a failed send has torn the connection down already; the session end handles the rest
+            // a session that cannot send is on its way down; its end handles the rest
             logger.debug("Fetching image {} failed: {}", imageKey, e.getMessage());
             callback.onUnavailable();
         }
@@ -372,57 +379,38 @@ public final class RoonTransport {
             return;
         }
         try {
-            target.request(RoonExtension.SERVICE_TRANSPORT, endpoint, body, new MooRpcCallback() {
-                @Override
-                public void onResponse(MooRpcResponse response) {
-                    // Success confirms delivery only; the actual state change streams in as a zone event
-                    if (response.isComplete() && !response.isSuccess()) {
-                        logger.warn("The core refused {}: {}", description, response.getName());
-                    } else {
-                        logger.debug("Sent {}: {}", description, response.getName());
-                    }
-                }
-
-                @Override
-                public void onConnectionLost() {
-                    // the command may or may not have taken effect; the reconnected state will tell
-                    logger.debug("Connection lost before {} was answered", description);
+            // Success confirms delivery only; the actual state change streams in as a zone or output event (and
+            // a command lost with the connection shows its effect, or not, in the reconnected state)
+            target.request(RoonExtension.SERVICE_TRANSPORT, endpoint, body, response -> {
+                if (response.isComplete() && !response.isSuccess()) {
+                    logger.warn("The core refused {}: {}", description, response.getName());
+                } else {
+                    logger.debug("Sent {}: {}", description, response.getName());
                 }
             });
         } catch (IOException e) {
-            // a failed send has torn the connection down already; the session end handles the rest
+            // a session that cannot send is on its way down; its end handles the rest
             logger.warn("Sending {} failed: {}", description, e.getMessage());
         }
     }
 
-    private void subscribe(RoonSession target, String name, Consumer<MooRpcResponse> handler) {
+    private void subscribe(RoonSession target, String name, boolean zoneStream) {
         try {
-            target.subscribe(RoonExtension.SERVICE_TRANSPORT, name, null, new MooRpcCallback() {
-                @Override
-                public void onResponse(MooRpcResponse response) {
-                    handler.accept(response);
-                }
-
-                @Override
-                public void onConnectionLost() {
-                    // the session's end brings the handler here through detach()
-                }
-            });
+            // a stream lost with the connection needs no handling here: the session's end detaches the mirror
+            target.subscribe(RoonExtension.SERVICE_TRANSPORT, name,
+                    response -> onSubscriptionResponse(target, zoneStream, response));
         } catch (IOException e) {
-            // a failed send has torn the connection down already; the session end handles the rest
+            // a session that cannot send is on its way down; its end handles the rest
             logger.debug("Subscribing to {} failed: {}", name, e.getMessage());
         }
     }
 
     private void onSubscriptionResponse(RoonSession source, boolean zoneStream, MooRpcResponse response) {
         if (response.isComplete()) {
-            if ("Unsubscribed".equals(response.getName())) {
-                logger.debug("The {} subscription ended", zoneStream ? SUBSCRIPTION_ZONES : SUBSCRIPTION_OUTPUTS);
-            } else {
-                // the core granted us the transport service at registration, so this is not expected
-                logger.warn("The core refused the {} subscription: {}",
-                        zoneStream ? SUBSCRIPTION_ZONES : SUBSCRIPTION_OUTPUTS, response.getName());
-            }
+            // a subscription stays open for the session's life, and the core granted us the transport service
+            // at registration — so this is not expected
+            logger.warn("The core ended the {} subscription: {}",
+                    zoneStream ? SUBSCRIPTION_ZONES : SUBSCRIPTION_OUTPUTS, response.getName());
             return;
         }
         JsonObject body;
@@ -475,8 +463,7 @@ public final class RoonTransport {
                         // seek ticks for a zone we have not (yet) seen carry nothing worth keeping
                         continue;
                     }
-                    RoonZone patched = current.withSeek(JsonFields.number(object, "seek_position"),
-                            JsonFields.number(object, "queue_time_remaining"));
+                    RoonZone patched = current.withSeek(JsonFields.number(object, "seek_position"));
                     zones.put(patched.getZoneId(), patched);
                     events.add(listener -> listener.zoneSeekChanged(patched));
                 }
@@ -523,13 +510,18 @@ public final class RoonTransport {
         }
     }
 
-    private List<JsonObject> objectsOf(String key, JsonElement value) {
-        if (!value.isJsonArray()) {
-            logger.warn("Ignoring {}: expected an array, got {}", key, value.getClass().getSimpleName());
-            return List.of();
+    /** Returns the array a body key carries, or an empty one (with a warning) for anything else. */
+    private JsonArray arrayOf(String key, JsonElement value) {
+        if (value.isJsonArray()) {
+            return value.getAsJsonArray();
         }
+        logger.warn("Ignoring {}: expected an array, got {}", key, value.getClass().getSimpleName());
+        return new JsonArray();
+    }
+
+    private List<JsonObject> objectsOf(String key, JsonElement value) {
         List<JsonObject> objects = new ArrayList<>();
-        for (JsonElement element : (JsonArray) value) {
+        for (JsonElement element : arrayOf(key, value)) {
             if (element.isJsonObject()) {
                 objects.add(element.getAsJsonObject());
             } else {
@@ -540,12 +532,8 @@ public final class RoonTransport {
     }
 
     private List<String> idsOf(String key, JsonElement value) {
-        if (!value.isJsonArray()) {
-            logger.warn("Ignoring {}: expected an array, got {}", key, value.getClass().getSimpleName());
-            return List.of();
-        }
         List<String> ids = new ArrayList<>();
-        for (JsonElement element : (JsonArray) value) {
+        for (JsonElement element : arrayOf(key, value)) {
             if (element.isJsonPrimitive()) {
                 ids.add(element.getAsString());
             } else {

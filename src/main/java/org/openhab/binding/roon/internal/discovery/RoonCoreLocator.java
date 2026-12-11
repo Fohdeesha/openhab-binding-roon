@@ -21,11 +21,13 @@ import org.openhab.binding.roon.internal.protocol.sood.DiscoveredCore;
 
 /**
  * Finds the current network address of one specific core. The Bridge handler uses this when its core has no
- * configured address, or is no longer where its address says.
+ * configured address, or is no longer where its address says; in production it is
+ * {@link org.openhab.binding.roon.internal.protocol.sood.SoodDiscoveryClient#locate}.
  *
  * @author Fohdeesha - Initial contribution
  */
 @NonNullByDefault
+@FunctionalInterface
 public interface RoonCoreLocator {
 
     /**

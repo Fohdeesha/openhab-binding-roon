@@ -13,8 +13,6 @@
 package org.openhab.binding.roon.internal.session;
 
 import java.io.IOException;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -34,7 +32,6 @@ import org.openhab.binding.roon.internal.protocol.rpc.MooTransportConnector;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 
@@ -87,7 +84,7 @@ public final class RoonCoreSession implements RoonSession {
 
     private final MooRpcConnection rpc;
     private final AtomicBoolean ended = new AtomicBoolean();
-    // each side numbers its own subscriptions; the key only identifies the subscription to unsubscribe_* later
+    // each side numbers its own subscriptions; the key is the subscription's name towards the core
     private final AtomicInteger subscriptionKeys = new AtomicInteger();
 
     // until start() succeeds, the ended event is held back so that a failed open() reports through its
@@ -99,7 +96,6 @@ public final class RoonCoreSession implements RoonSession {
     private volatile @Nullable ScheduledFuture<?> watchdogTask;
     private volatile @Nullable ScheduledFuture<?> keepaliveTask;
     private volatile @Nullable RoonCoreInfo coreInfo;
-    private volatile boolean registered;
 
     private RoonCoreSession(@Nullable String expectedCoreId, RoonTokenSource tokenSource, String displayVersion,
             RoonSessionListener listener, ScheduledExecutorService scheduler, LongSupplier nanoClock,
@@ -164,20 +160,10 @@ public final class RoonCoreSession implements RoonSession {
         this.transport = transport;
         rpc.attach(transport);
         try {
-            rpc.sendRequest(RoonExtension.SERVICE_REGISTRY, "info", null, new MooRpcCallback() {
-                @Override
-                public void onResponse(MooRpcResponse response) {
-                    handleInfoResponse(response);
-                }
-
-                @Override
-                public void onConnectionLost() {
-                    // the connection-closed path ends the session
-                }
-            });
+            rpc.sendRequest(RoonExtension.SERVICE_REGISTRY, "info", null, this::handleInfoResponse);
         } catch (IOException e) {
-            // the caller learns of the failure through this exception; end silently and tear down
-            endSession(RoonSessionEndReason.CONNECTION_LOST, "initial request failed");
+            // the caller learns of the failure through this exception alone: the end this close brings about is
+            // held back, as the session is not armed yet, and never delivered
             rpc.close();
             throw e;
         }
@@ -201,18 +187,6 @@ public final class RoonCoreSession implements RoonSession {
             cancel(watchdogTask);
             cancel(keepaliveTask);
         }
-    }
-
-    /** Returns the core's identity, known once the info response has arrived. */
-    @Override
-    public @Nullable RoonCoreInfo getCoreInfo() {
-        return coreInfo;
-    }
-
-    /** Returns whether the core currently has us registered. */
-    @Override
-    public boolean isRegistered() {
-        return registered && !ended.get();
     }
 
     /** Returns whether the session has ended. */
@@ -242,13 +216,10 @@ public final class RoonCoreSession implements RoonSession {
      * {@link RoonSession#subscribe}.
      */
     @Override
-    public RoonSubscription subscribe(String service, String name, @Nullable JsonObject args, MooRpcCallback callback)
-            throws IOException {
-        int key = subscriptionKeys.getAndIncrement();
-        JsonObject body = args == null ? new JsonObject() : args.deepCopy();
-        body.addProperty("subscription_key", key);
+    public void subscribe(String service, String name, MooRpcCallback callback) throws IOException {
+        JsonObject body = new JsonObject();
+        body.addProperty("subscription_key", subscriptionKeys.getAndIncrement());
         rpc.sendRequest(service, "subscribe_" + name, body, callback);
-        return new Subscription(service, name, key);
     }
 
     /** Ends the session deliberately. Idempotent; {@code onEnded(LOCAL_CLOSE, ...)} fires if not already over. */
@@ -270,19 +241,19 @@ public final class RoonCoreSession implements RoonSession {
 
     private void handleInfoResponse(MooRpcResponse response) {
         if (!response.isComplete() || !response.isSuccess()) {
-            fail("core info request answered " + response.getName());
+            rpc.abort("core info request answered " + response.getName());
             return;
         }
         JsonObject body;
         try {
             body = response.jsonBody();
         } catch (MooRpcException e) {
-            fail("malformed core info: " + e.getMessage());
+            rpc.abort("malformed core info: " + e.getMessage());
             return;
         }
         String coreId = body == null ? null : stringField(body, "core_id");
         if (body == null || coreId == null) {
-            fail("core info carries no core_id");
+            rpc.abort("core info carries no core_id");
             return;
         }
         RoonCoreInfo info = new RoonCoreInfo(coreId, stringField(body, "display_name"),
@@ -301,29 +272,22 @@ public final class RoonCoreSession implements RoonSession {
         String token = tokenSource.tokenFor(coreId);
         try {
             rpc.sendRequest(RoonExtension.SERVICE_REGISTRY, "register",
-                    RoonExtension.registerBody(displayVersion, token), new MooRpcCallback() {
-                        @Override
-                        public void onResponse(MooRpcResponse registerResponse) {
-                            handleRegisterResponse(registerResponse);
-                        }
-
-                        @Override
-                        public void onConnectionLost() {
-                            // the connection-closed path ends the session
-                        }
-                    });
+                    RoonExtension.registerBody(displayVersion, token), this::handleRegisterResponse);
         } catch (IOException e) {
-            fail("sending register failed: " + e.getMessage());
+            rpc.abort("sending register failed: " + e.getMessage());
             return;
         }
-        notifyListener(() -> listener.onRegistrationPending(info, token != null));
+        // a transport reports a failed write by closing, on the writing thread: the send above may have ended
+        // the session already, and nothing may follow the terminal onEnded
+        if (!ended.get()) {
+            notifyListener(() -> listener.onRegistrationPending(info, token != null));
+        }
     }
 
     private void handleRegisterResponse(MooRpcResponse response) {
         if (response.isComplete()) {
             // the register exchange is meant to stay open for the connection's life; a terminal answer is the
             // core turning us away (live-observed shape: bodyless "COMPLETE Unauthorized")
-            registered = false;
             endSession(RoonSessionEndReason.REGISTRATION_REJECTED, "core answered register with " + response.getName());
             rpc.close();
             return;
@@ -336,17 +300,17 @@ public final class RoonCoreSession implements RoonSession {
         try {
             body = response.jsonBody();
         } catch (MooRpcException e) {
-            fail("malformed Registered body: " + e.getMessage());
+            rpc.abort("malformed Registered body: " + e.getMessage());
             return;
         }
         String coreId = body == null ? null : stringField(body, "core_id");
         if (body == null || coreId == null) {
-            fail("Registered carries no core_id");
+            rpc.abort("Registered carries no core_id");
             return;
         }
         RoonCoreInfo previous = this.coreInfo;
         if (previous != null && !previous.getCoreId().equals(coreId)) {
-            fail("core changed identity from " + previous.getCoreId() + " to " + coreId);
+            rpc.abort("core changed identity from " + previous.getCoreId() + " to " + coreId);
             return;
         }
         RoonCoreInfo info = new RoonCoreInfo(coreId, stringField(body, "display_name"),
@@ -356,25 +320,8 @@ public final class RoonCoreSession implements RoonSession {
         if (token == null) {
             logger.warn("Core registered us without issuing a token; the next connection may need re-approval");
         }
-        List<String> granted = new ArrayList<>();
-        JsonElement grantedElement = body.get("provided_services");
-        if (grantedElement != null && grantedElement.isJsonArray()) {
-            for (JsonElement service : (JsonArray) grantedElement) {
-                if (service.isJsonPrimitive()) {
-                    granted.add(service.getAsString());
-                }
-            }
-        }
-        int httpPort = -1;
-        JsonElement portElement = body.get("http_port");
-        if (portElement != null && portElement.isJsonPrimitive() && portElement.getAsJsonPrimitive().isNumber()) {
-            httpPort = portElement.getAsInt();
-        }
-        RoonRegistration registration = new RoonRegistration(info, token, granted, httpPort,
-                stringField(body, "extension_host"));
-        registered = true;
         logger.debug("Registered at core {}", info);
-        notifyListener(() -> listener.onRegistered(this, registration));
+        notifyListener(() -> listener.onRegistered(this, info, token));
     }
 
     // package-private so tests can tick deterministically with an injected clock
@@ -411,17 +358,10 @@ public final class RoonCoreSession implements RoonSession {
         endSession(RoonSessionEndReason.CONNECTION_LOST, reason == null ? "connection closed" : reason);
     }
 
-    /** Ends the session for a cause that already implies the connection is unusable. */
-    private void fail(String detail) {
-        endSession(RoonSessionEndReason.CONNECTION_LOST, detail);
-        rpc.abort(detail);
-    }
-
     private void endSession(RoonSessionEndReason reason, @Nullable String detail) {
         if (!ended.compareAndSet(false, true)) {
             return;
         }
-        registered = false;
         cancel(watchdogTask);
         cancel(keepaliveTask);
         Runnable delivery = () -> notifyListener(() -> listener.onEnded(reason, detail));
@@ -451,49 +391,5 @@ public final class RoonCoreSession implements RoonSession {
     private static @Nullable String stringField(JsonObject object, String name) {
         JsonElement element = object.get(name);
         return element != null && element.isJsonPrimitive() ? element.getAsString() : null;
-    }
-
-    /**
-     * One subscription's handle. Unsubscribing is best-effort: the stream also dies with the session, so once
-     * sending fails or the session is over there is nothing left to do.
-     *
-     * @author Fohdeesha - Initial contribution
-     */
-    private final class Subscription implements RoonSubscription {
-
-        private final String service;
-        private final String name;
-        private final int key;
-        private final AtomicBoolean unsubscribed = new AtomicBoolean();
-
-        Subscription(String service, String name, int key) {
-            this.service = service;
-            this.name = name;
-            this.key = key;
-        }
-
-        @Override
-        public void unsubscribe() {
-            if (!unsubscribed.compareAndSet(false, true) || ended.get()) {
-                return;
-            }
-            JsonObject body = new JsonObject();
-            body.addProperty("subscription_key", key);
-            try {
-                rpc.sendRequest(service, "unsubscribe_" + name, body, new MooRpcCallback() {
-                    @Override
-                    public void onResponse(MooRpcResponse response) {
-                        logger.debug("Unsubscribed from {}/{}: {}", service, name, response.getName());
-                    }
-
-                    @Override
-                    public void onConnectionLost() {
-                        // the subscription died with the connection, which is all unsubscribing wanted
-                    }
-                });
-            } catch (IOException e) {
-                logger.debug("Unsubscribing from {}/{} failed: {}", service, name, e.getMessage());
-            }
-        }
     }
 }

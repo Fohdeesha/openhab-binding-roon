@@ -21,9 +21,7 @@ import org.eclipse.jdt.annotation.Nullable;
 import org.openhab.binding.roon.internal.protocol.moo.MooMessage;
 import org.openhab.binding.roon.internal.protocol.rpc.MooRpcCallback;
 import org.openhab.binding.roon.internal.protocol.rpc.RpcTestSupport;
-import org.openhab.binding.roon.internal.session.RoonCoreInfo;
 import org.openhab.binding.roon.internal.session.RoonSession;
-import org.openhab.binding.roon.internal.session.RoonSubscription;
 
 import com.google.gson.JsonObject;
 
@@ -37,7 +35,7 @@ import com.google.gson.JsonObject;
 public class FakeRoonSession implements RoonSession {
 
     /** One recorded call to {@link #subscribe}. */
-    public record Subscribed(String service, String name, @Nullable JsonObject args, MooRpcCallback callback) {
+    public record Subscribed(String service, String name, MooRpcCallback callback) {
     }
 
     /** One recorded call to {@link #request}. */
@@ -54,16 +52,6 @@ public class FakeRoonSession implements RoonSession {
     public boolean ended;
 
     @Override
-    public @Nullable RoonCoreInfo getCoreInfo() {
-        return null;
-    }
-
-    @Override
-    public boolean isRegistered() {
-        return !ended;
-    }
-
-    @Override
     public boolean isEnded() {
         return ended;
     }
@@ -78,10 +66,8 @@ public class FakeRoonSession implements RoonSession {
     }
 
     @Override
-    public RoonSubscription subscribe(String service, String name, @Nullable JsonObject args, MooRpcCallback callback) {
-        subscriptions.add(new Subscribed(service, name, args, callback));
-        return () -> {
-        };
+    public void subscribe(String service, String name, MooRpcCallback callback) {
+        subscriptions.add(new Subscribed(service, name, callback));
     }
 
     @Override

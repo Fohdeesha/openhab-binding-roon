@@ -58,7 +58,6 @@ public class RoonZoneModelTest {
         assertEquals("Bedroom", zone.getDisplayName());
         assertEquals("playing", zone.getState());
         assertTrue(zone.isPlaying());
-        assertEquals(Long.valueOf(56), zone.getQueueTimeRemainingSeconds());
 
         RoonNowPlaying nowPlaying = zone.getNowPlaying();
         assertNotNull(nowPlaying);
@@ -73,16 +72,27 @@ public class RoonZoneModelTest {
         assertNotNull(settings);
         assertEquals(RoonZoneSettings.LOOP_DISABLED, settings.getLoop());
         assertFalse(settings.isShuffle());
-        assertTrue(settings.isAutoRadio());
+    }
 
-        assertEquals(1, zone.getOutputs().size());
-        RoonOutput output = zone.getOutputs().get(0);
+    @Test
+    public void parsesOutputsAsObservedLive() {
+        RoonOutput output = RoonOutput.fromJson(json("""
+                {"output_id":"1701aa","zone_id":"1601aa","display_name":"Bedroom",
+                 "volume":{"type":"db","min":-80,"max":0,"value":-6,"step":1,"is_muted":false,
+                           "hard_limit_min":-80,"hard_limit_max":0,"soft_limit":0}}
+                """));
+        assertNotNull(output);
         assertEquals("1701aa", output.getOutputId());
-        assertEquals("1601aa", output.getZoneId());
+        assertEquals("Bedroom", output.getDisplayName());
         RoonVolume volume = output.getVolume();
         assertNotNull(volume);
-        assertEquals("db", volume.getType());
         assertFalse(volume.isMuted());
+        assertEquals(Integer.valueOf(93), volume.asPercent());
+
+        RoonOutput fixedVolume = RoonOutput
+                .fromJson(json("{\"output_id\":\"1701bb\",\"zone_id\":\"1601bb\",\"display_name\":\"Game Room\"}"));
+        assertNotNull(fixedVolume);
+        assertNull(fixedVolume.getVolume(), "a fixed-volume output carries no volume object");
     }
 
     @Test
@@ -95,8 +105,6 @@ public class RoonZoneModelTest {
         assertNotNull(zone);
         assertNull(zone.getNowPlaying());
         assertFalse(zone.isPlaying());
-        RoonOutput output = zone.getOutputs().get(0);
-        assertNull(output.getVolume(), "a fixed-volume output carries no volume object");
     }
 
     @Test
@@ -132,36 +140,30 @@ public class RoonZoneModelTest {
         assertNotNull(zone);
         assertEquals("42", zone.getDisplayName(), "a primitive is read as its string rendering");
         assertNull(zone.getState());
-        assertTrue(zone.getOutputs().isEmpty());
         assertNull(zone.getNowPlaying());
-        assertNull(zone.getQueueTimeRemainingSeconds());
         RoonZoneSettings settings = zone.getSettings();
         assertNotNull(settings);
         assertFalse(settings.isShuffle());
     }
 
     @Test
-    public void seekPatchReplacesOnlyTheTickingFields() {
+    public void seekPatchReplacesOnlyTheTickingPosition() {
         RoonZone zone = RoonZone.fromJson(json("""
                 {"zone_id":"1601aa","state":"playing","queue_time_remaining":56,
                  "now_playing":{"seek_position":89,"length":145,
                    "three_line":{"line1":"Track","line2":"Artist","line3":"Album"}}}
                 """));
         assertNotNull(zone);
-        RoonZone patched = zone.withSeek(90L, 55L);
+        RoonZone patched = zone.withSeek(90L);
         RoonNowPlaying nowPlaying = patched.getNowPlaying();
         assertNotNull(nowPlaying);
         assertEquals(Long.valueOf(90), nowPlaying.getSeekPositionSeconds());
-        assertEquals(Long.valueOf(55), patched.getQueueTimeRemainingSeconds());
         assertEquals("Track", nowPlaying.getTitle(), "everything else stays");
         assertEquals(Long.valueOf(145), nowPlaying.getLengthSeconds());
 
-        RoonZone partiallyPatched = zone.withSeek(null, null);
-        RoonNowPlaying unchanged = partiallyPatched.getNowPlaying();
+        RoonNowPlaying unchanged = zone.withSeek(null).getNowPlaying();
         assertNotNull(unchanged);
-        assertEquals(Long.valueOf(89), unchanged.getSeekPositionSeconds(),
-                "an absent patch field keeps the current value");
-        assertEquals(Long.valueOf(56), partiallyPatched.getQueueTimeRemainingSeconds());
+        assertEquals(Long.valueOf(89), unchanged.getSeekPositionSeconds(), "a tick without a position changes nothing");
     }
 
     @Test

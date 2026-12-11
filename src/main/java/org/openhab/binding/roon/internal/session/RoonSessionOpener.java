@@ -44,6 +44,9 @@ public interface RoonSessionOpener {
     RoonSession open(String host, int port, @Nullable String expectedCoreId, RoonTokenSource tokenSource,
             RoonSessionListener listener) throws IOException;
 
-    /** Releases the held network resources. Sessions already open are unaffected; close them separately. */
+    /**
+     * Releases the held network resources. Close the open sessions first: they may not survive the release.
+     * A later {@code open} provisions the resources again.
+     */
     void dispose();
 }

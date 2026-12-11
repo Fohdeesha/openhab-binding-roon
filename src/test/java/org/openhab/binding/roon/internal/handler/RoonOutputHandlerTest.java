@@ -28,6 +28,7 @@ import org.eclipse.jdt.annotation.NonNullByDefault;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.openhab.binding.roon.internal.RoonBindingConstants;
+import org.openhab.binding.roon.internal.api.ApiTestSupport;
 import org.openhab.binding.roon.internal.api.FakeRoonSession;
 import org.openhab.binding.roon.internal.api.RoonTransport;
 import org.openhab.core.config.core.Configuration;
@@ -84,6 +85,7 @@ public class RoonOutputHandlerTest {
         when(thing.getBridgeUID()).thenReturn(bridgeUID);
         when(thing.getConfiguration()).thenReturn(new Configuration(Map.of("outputId", OUTPUT_ID)));
         when(callback.getBridge(bridgeUID)).thenReturn(bridge);
+        when(bridge.getStatus()).thenReturn(ThingStatus.ONLINE);
         when(bridge.getHandler()).thenReturn(coreHandler);
         when(coreHandler.getTransport()).thenReturn(transport);
         doAnswer(invocation -> {
@@ -168,10 +170,33 @@ public class RoonOutputHandlerTest {
     }
 
     @Test
+    public void underABridgeThatIsNotOnlineTheAbsentOutputIsTheBridgesDoing() {
+        when(bridge.getStatus()).thenReturn(ThingStatus.OFFLINE);
+        handler.initialize();
+        assertEquals(ThingStatus.OFFLINE, lastStatus().getStatus());
+        assertEquals(ThingStatusDetail.BRIDGE_OFFLINE, lastStatus().getStatusDetail());
+    }
+
+    @Test
+    public void aLateOutputEventCannotOutliveTheConnection() {
+        session.stream("outputs", "Subscribed", "{\"outputs\":[{\"output_id\":\"" + OUTPUT_ID + "\"}]}");
+        handler.initialize();
+        assertEquals(ThingStatus.ONLINE, lastStatus().getStatus());
+        transport.detach();
+        assertEquals(ThingStatusDetail.BRIDGE_OFFLINE, lastStatus().getStatusDetail());
+        states.clear();
+
+        handler.outputUpdated(ApiTestSupport.output("{\"output_id\":\"" + OUTPUT_ID + "\"}"));
+        assertEquals(ThingStatus.OFFLINE, lastStatus().getStatus());
+        assertEquals(ThingStatusDetail.BRIDGE_OFFLINE, lastStatus().getStatusDetail());
+        assertTrue(states.isEmpty());
+    }
+
+    @Test
     public void anAbsentOutputIsOfflineUntilTheCoreReportsIt() {
         handler.initialize();
         assertEquals(ThingStatus.OFFLINE, lastStatus().getStatus());
-        assertEquals(ThingStatusDetail.COMMUNICATION_ERROR, lastStatus().getStatusDetail());
+        assertEquals(ThingStatusDetail.GONE, lastStatus().getStatusDetail());
 
         session.stream("outputs", "Changed",
                 "{\"outputs_added\":[{\"output_id\":\"" + OUTPUT_ID + "\",\"zone_id\":\"1601aa\"}]}");

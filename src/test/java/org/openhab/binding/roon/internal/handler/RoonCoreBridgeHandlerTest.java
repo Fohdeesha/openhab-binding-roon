@@ -19,6 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.io.IOException;
@@ -47,12 +48,10 @@ import org.openhab.binding.roon.internal.discovery.RoonCoreLocator;
 import org.openhab.binding.roon.internal.protocol.rpc.MooRpcCallback;
 import org.openhab.binding.roon.internal.protocol.sood.DiscoveredCore;
 import org.openhab.binding.roon.internal.session.RoonCoreInfo;
-import org.openhab.binding.roon.internal.session.RoonRegistration;
 import org.openhab.binding.roon.internal.session.RoonSession;
 import org.openhab.binding.roon.internal.session.RoonSessionEndReason;
 import org.openhab.binding.roon.internal.session.RoonSessionListener;
 import org.openhab.binding.roon.internal.session.RoonSessionOpener;
-import org.openhab.binding.roon.internal.session.RoonSubscription;
 import org.openhab.binding.roon.internal.session.RoonTokenSource;
 import org.openhab.core.config.core.Configuration;
 import org.openhab.core.storage.Storage;
@@ -118,18 +117,9 @@ public class RoonCoreBridgeHandlerTest {
 
     private static class FakeSession implements RoonSession {
         volatile boolean closed;
-        volatile boolean registered;
         final List<String> subscriptions = new CopyOnWriteArrayList<>();
-
-        @Override
-        public @Nullable RoonCoreInfo getCoreInfo() {
-            return null;
-        }
-
-        @Override
-        public boolean isRegistered() {
-            return registered && !closed;
-        }
+        /** When set, runs inside the next {@link #subscribe} — the way a send can end a session on its thread. */
+        volatile @Nullable Runnable onNextSubscribe;
 
         @Override
         public boolean isEnded() {
@@ -141,11 +131,13 @@ public class RoonCoreBridgeHandlerTest {
         }
 
         @Override
-        public RoonSubscription subscribe(String service, String name, @Nullable JsonObject args,
-                MooRpcCallback callback) {
+        public void subscribe(String service, String name, MooRpcCallback callback) {
             subscriptions.add(service + "/" + name);
-            return () -> {
-            };
+            Runnable hook = onNextSubscribe;
+            if (hook != null) {
+                onNextSubscribe = null;
+                hook.run();
+            }
         }
 
         @Override
@@ -163,6 +155,8 @@ public class RoonCoreBridgeHandlerTest {
         /** When set, the next {@link #open} blocks on it (after announcing itself) before proceeding. */
         volatile @Nullable CountDownLatch openGate;
         final CountDownLatch openBlocked = new CountDownLatch(1);
+        /** When set, the next successful {@link #open} reports a registration with this token before it returns. */
+        volatile @Nullable String earlyRegistrationToken;
 
         @Override
         public RoonSession open(String host, int port, @Nullable String expectedCoreId, RoonTokenSource tokenSource,
@@ -187,6 +181,11 @@ public class RoonCoreBridgeHandlerTest {
                 throw runtimeFailures.removeFirst();
             }
             FakeSession session = new FakeSession();
+            String earlyToken = earlyRegistrationToken;
+            if (earlyToken != null) {
+                earlyRegistrationToken = null;
+                listener.onRegistered(session, coreInfo(), earlyToken);
+            }
             calls.add(new OpenCall(host, port, expectedCoreId, tokenSource, listener, session));
             return session;
         }
@@ -200,10 +199,15 @@ public class RoonCoreBridgeHandlerTest {
     private static class FakeLocator implements RoonCoreLocator {
         final List<String> lookups = new CopyOnWriteArrayList<>();
         volatile @Nullable DiscoveredCore answer;
+        volatile @Nullable IOException failure;
 
         @Override
-        public @Nullable DiscoveredCore locate(String uniqueId, Duration timeout) {
+        public @Nullable DiscoveredCore locate(String uniqueId, Duration timeout) throws IOException {
             lookups.add(uniqueId);
+            IOException failure = this.failure;
+            if (failure != null) {
+                throw failure;
+            }
             return answer;
         }
     }
@@ -292,12 +296,6 @@ public class RoonCoreBridgeHandlerTest {
         return new RoonCoreInfo(CORE_ID, "Test Core", "2.71 (build 1683) production");
     }
 
-    private static RoonRegistration registration(@Nullable String token) {
-        return new RoonRegistration(coreInfo(), token,
-                List.of("com.roonlabs.transport:2", "com.roonlabs.image:1", "com.roonlabs.browse:1"), 9330,
-                "192.168.1.10");
-    }
-
     @Test
     public void missingConfigurationGoesToConfigurationErrorWithoutConnecting() throws Exception {
         createHandler(Map.of()).initialize();
@@ -319,7 +317,7 @@ public class RoonCoreBridgeHandlerTest {
         call.listener.onRegistrationPending(coreInfo(), false);
         awaitStatus(ThingStatus.OFFLINE, ThingStatusDetail.CONFIGURATION_PENDING);
 
-        call.listener.onRegistered(call.openedSession(), registration(TOKEN));
+        call.listener.onRegistered(call.openedSession(), coreInfo(), TOKEN);
         awaitStatus(ThingStatus.ONLINE, null);
         assertEquals(TOKEN, tokenStorage.get(CORE_ID));
     }
@@ -367,14 +365,14 @@ public class RoonCoreBridgeHandlerTest {
     public void lostSessionReconnectsAndRecovers() throws Exception {
         createHandler(Map.of("host", "192.168.1.25")).initialize();
         OpenCall first = awaitOpen();
-        first.listener.onRegistered(first.openedSession(), registration(TOKEN));
+        first.listener.onRegistered(first.openedSession(), coreInfo(), TOKEN);
         awaitStatus(ThingStatus.ONLINE, null);
 
         first.listener.onEnded(RoonSessionEndReason.CONNECTION_LOST, "watchdog: no traffic for 31s");
         awaitStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR);
 
         OpenCall second = awaitOpen();
-        second.listener.onRegistered(second.openedSession(), registration(TOKEN));
+        second.listener.onRegistered(second.openedSession(), coreInfo(), TOKEN);
         awaitCondition("online again", () -> statuses.get(statuses.size() - 1).getStatus() == ThingStatus.ONLINE);
     }
 
@@ -396,29 +394,30 @@ public class RoonCoreBridgeHandlerTest {
         assertEquals(TOKEN, tokenStorage.get(CORE_ID));
 
         // a successful fresh registration stores the new token and re-arms the stored-token path
-        fresh.listener.onRegistered(fresh.openedSession(), registration("99999999-9999-9999-9999-999999999999"));
+        fresh.listener.onRegistered(fresh.openedSession(), coreInfo(), "99999999-9999-9999-9999-999999999999");
         awaitStatus(ThingStatus.ONLINE, null);
         assertEquals("99999999-9999-9999-9999-999999999999", tokenStorage.get(CORE_ID));
         awaitCondition("token used again", () -> fresh.tokenSource.tokenFor(CORE_ID) != null);
     }
 
     @Test
-    public void identityMismatchGoesBackToDiscovery() throws Exception {
+    public void identityMismatchGoesStraightToDiscovery() throws Exception {
         locator.answer = new DiscoveredCore(CORE_ID, "10.0.0.7", 9330, "Test Core", "2.71");
         createHandler(Map.of("host", "192.168.1.25", "uniqueId", CORE_ID)).initialize();
 
         OpenCall first = awaitOpen();
         assertEquals("192.168.1.25", first.host);
-        // the next cycle tries the configured host again, fails there, and discovery finds the real core;
-        // the failure is scripted before the end event because the zero-backoff reconnect follows instantly
-        opener.failures.add(new IOException("connection refused (test)"));
+        // the host answers — as another core, and it would again: only discovery can find the right one
         first.listener.onEnded(RoonSessionEndReason.IDENTITY_MISMATCH, "reached another core");
         awaitStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR);
 
-        OpenCall hostRetry = awaitOpen();
-        assertEquals("192.168.1.25", hostRetry.host);
         OpenCall relocated = awaitOpen();
         assertEquals("10.0.0.7", relocated.host);
+        assertEquals(List.of(CORE_ID), locator.lookups);
+
+        // the host is passed over once, not for good: the cycle after gives it its turn again
+        relocated.listener.onEnded(RoonSessionEndReason.CONNECTION_LOST, "gone");
+        assertEquals("192.168.1.25", awaitOpen().host);
     }
 
     @Test
@@ -429,11 +428,11 @@ public class RoonCoreBridgeHandlerTest {
         OpenCall second = awaitOpen();
 
         // the old session speaks up late; nothing may happen
-        first.listener.onRegistered(first.openedSession(), registration(TOKEN));
+        first.listener.onRegistered(first.openedSession(), coreInfo(), TOKEN);
         assertNull(tokenStorage.get(CORE_ID));
         assertTrue(statuses.stream().noneMatch(info -> info.getStatus() == ThingStatus.ONLINE));
 
-        second.listener.onRegistered(second.openedSession(), registration(TOKEN));
+        second.listener.onRegistered(second.openedSession(), coreInfo(), TOKEN);
         awaitStatus(ThingStatus.ONLINE, null);
     }
 
@@ -446,7 +445,8 @@ public class RoonCoreBridgeHandlerTest {
         assertNotNull(session);
 
         handler.dispose();
-        assertTrue(session.closed);
+        // the open can return a moment after awaitOpen() saw it; then the cycle closes the session itself
+        awaitCondition("the session is closed", () -> session.closed);
         assertTrue(opener.disposeCount.get() >= 1);
         assertNull(opener.calls.poll(300, TimeUnit.MILLISECONDS), "no reconnect after dispose");
     }
@@ -455,7 +455,7 @@ public class RoonCoreBridgeHandlerTest {
     public void removalDeletesTheStoredToken() throws Exception {
         tokenStorage.put(CORE_ID, TOKEN);
         RoonCoreBridgeHandler handler = createHandler(Map.of("host", "192.168.1.25"));
-        when(bridge.getProperties()).thenReturn(Map.of(RoonBindingConstants.PROPERTY_CORE_ID, CORE_ID));
+        when(bridge.getProperties()).thenReturn(Map.of(RoonBindingConstants.CONFIG_UNIQUE_ID, CORE_ID));
 
         handler.handleRemoval();
 
@@ -485,8 +485,94 @@ public class RoonCoreBridgeHandlerTest {
 
         // and the post-bounce epoch still gets its own working connection
         OpenCall fresh = awaitOpen();
-        fresh.listener.onRegistered(fresh.openedSession(), registration(TOKEN));
+        fresh.listener.onRegistered(fresh.openedSession(), coreInfo(), TOKEN);
         awaitStatus(ThingStatus.ONLINE, null);
+    }
+
+    @Test
+    public void aStaleSessionRegisteringBeforeItsOpenReturnsLeavesNoTrace() throws Exception {
+        // a quick core answers info and register before open() has even returned; when a dispose()/initialize()
+        // bounce overtook that connect meanwhile, those early events speak for the old configuration
+        CountDownLatch gate = new CountDownLatch(1);
+        opener.openGate = gate;
+        opener.earlyRegistrationToken = TOKEN;
+        RoonCoreBridgeHandler handler = createHandler(Map.of("host", "192.168.1.25"));
+        handler.initialize();
+        assertTrue(opener.openBlocked.await(WAIT_SECONDS, TimeUnit.SECONDS), "expected the first open in flight");
+
+        handler.dispose();
+        handler.initialize();
+        gate.countDown();
+
+        FakeSession staleSession = awaitOpen().openedSession();
+        awaitCondition("the stale session is closed", () -> staleSession.closed);
+        assertNull(tokenStorage.get(CORE_ID));
+        assertTrue(staleSession.subscriptions.isEmpty(), "the mirror must not subscribe on a stale session");
+        assertTrue(statuses.stream().noneMatch(info -> info.getStatus() == ThingStatus.ONLINE));
+
+        OpenCall fresh = awaitOpen();
+        fresh.listener.onRegistered(fresh.openedSession(), coreInfo(), TOKEN);
+        awaitStatus(ThingStatus.ONLINE, null);
+    }
+
+    @Test
+    public void aCycleOutlivingDisposeReleasesTheOpenerOnItsWayOut() throws Exception {
+        // dispose() releases the opener while a connect is still in flight; anything that connect makes the
+        // opener provision afterwards would stay allocated for good if the cycle did not release it again
+        CountDownLatch gate = new CountDownLatch(1);
+        opener.openGate = gate;
+        RoonCoreBridgeHandler handler = createHandler(Map.of("host", "192.168.1.25"));
+        handler.initialize();
+        assertTrue(opener.openBlocked.await(WAIT_SECONDS, TimeUnit.SECONDS), "expected the first open in flight");
+
+        handler.dispose();
+        assertEquals(1, opener.disposeCount.get());
+        gate.countDown();
+
+        FakeSession lateSession = awaitOpen().openedSession();
+        awaitCondition("the late session is closed", () -> lateSession.closed);
+        awaitCondition("the opener is released again", () -> opener.disposeCount.get() == 2);
+    }
+
+    @Test
+    public void aSessionEndingWhileItsRegistrationIsDeliveredLeavesTheBridgeOffline() throws Exception {
+        createHandler(Map.of("host", "192.168.1.25")).initialize();
+        OpenCall call = awaitOpen();
+        FakeSession session = call.openedSession();
+        // the connection dies inside the attach: a subscribe's send finds it gone and ends the session on the
+        // very thread that is delivering the Registered
+        session.onNextSubscribe = () -> {
+            session.closed = true;
+            call.listener.onEnded(RoonSessionEndReason.CONNECTION_LOST, "connection reset (test)");
+        };
+
+        call.listener.onRegistered(session, coreInfo(), TOKEN);
+
+        assertTrue(statuses.stream().noneMatch(info -> info.getStatus() == ThingStatus.ONLINE),
+                "the end has shown the Bridge OFFLINE, and a dead session must not turn it ONLINE again");
+        assertEquals(TOKEN, tokenStorage.get(CORE_ID), "the token it carried is kept all the same");
+    }
+
+    @Test
+    public void theCoreIdBecomesTheRepresentationPropertySoDiscoveryRecognisesTheBridge() throws Exception {
+        // a Bridge set up by host alone has no uniqueId in its configuration; without the property, discovery
+        // would keep offering the same core as a new one
+        createHandler(Map.of("host", "192.168.1.25")).initialize();
+        OpenCall call = awaitOpen();
+        call.listener.onRegistrationPending(coreInfo(), false);
+
+        verify(bridge).setProperty(RoonBindingConstants.CONFIG_UNIQUE_ID, CORE_ID);
+    }
+
+    @Test
+    public void aDiscoveryFailureIsReportedAsSuch() throws Exception {
+        locator.failure = new IOException("no usable network interface (test)");
+        createHandler(Map.of("uniqueId", CORE_ID)).initialize();
+
+        awaitCondition("the failure detail", () -> statuses.stream().anyMatch(info -> {
+            String description = info.getDescription();
+            return description != null && description.contains("no usable network interface (test)");
+        }));
     }
 
     @Test
@@ -501,7 +587,7 @@ public class RoonCoreBridgeHandlerTest {
         awaitStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR);
 
         OpenCall retried = awaitOpen();
-        retried.listener.onRegistered(retried.openedSession(), registration(TOKEN));
+        retried.listener.onRegistered(retried.openedSession(), coreInfo(), TOKEN);
         awaitStatus(ThingStatus.ONLINE, null);
     }
 }

@@ -29,13 +29,6 @@ import com.google.gson.JsonObject;
 @NonNullByDefault
 public interface RoonSession {
 
-    /** Returns the core's identity, known once the info response has arrived. */
-    @Nullable
-    RoonCoreInfo getCoreInfo();
-
-    /** Returns whether the core currently has us registered. */
-    boolean isRegistered();
-
     /** Returns whether the session has ended. */
     boolean isEnded();
 
@@ -53,18 +46,16 @@ public interface RoonSession {
     /**
      * Opens a subscription: a {@code subscribe_<name>} exchange that stays open and streams
      * {@code CONTINUE Subscribed} (the full initial state) followed by any number of {@code CONTINUE Changed}
-     * events. The session assigns the {@code subscription_key} that identifies the subscription to the core.
+     * events. The session assigns the {@code subscription_key} that identifies the subscription to the core. The
+     * stream lasts as long as the session does.
      *
      * @param service the target service, e.g. {@code com.roonlabs.transport:2}
-     * @param name the subscription name the service defines, e.g. {@code zones} — the wire endpoints
-     *            {@code subscribe_zones}/{@code unsubscribe_zones} are derived from it
-     * @param args extra arguments some subscriptions take, or {@code null} for none
+     * @param name the subscription name the service defines, e.g. {@code zones} — the wire endpoint
+     *            {@code subscribe_zones} is derived from it
      * @param callback receives every response of the subscribe exchange
-     * @return a handle to end the subscription with
      * @throws IOException if the session cannot send
      */
-    RoonSubscription subscribe(String service, String name, @Nullable JsonObject args, MooRpcCallback callback)
-            throws IOException;
+    void subscribe(String service, String name, MooRpcCallback callback) throws IOException;
 
     /** Ends the session deliberately. Idempotent. */
     void close();

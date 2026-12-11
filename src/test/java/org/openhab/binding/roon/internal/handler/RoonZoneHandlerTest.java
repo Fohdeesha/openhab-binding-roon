@@ -29,6 +29,7 @@ import org.eclipse.jdt.annotation.NonNullByDefault;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.openhab.binding.roon.internal.RoonBindingConstants;
+import org.openhab.binding.roon.internal.api.ApiTestSupport;
 import org.openhab.binding.roon.internal.api.FakeRoonSession;
 import org.openhab.binding.roon.internal.api.RoonTransport;
 import org.openhab.binding.roon.internal.protocol.moo.MooMessage;
@@ -91,6 +92,7 @@ public class RoonZoneHandlerTest {
         when(thing.getBridgeUID()).thenReturn(bridgeUID);
         when(thing.getConfiguration()).thenReturn(new Configuration(Map.of("zoneId", ZONE_ID)));
         when(callback.getBridge(bridgeUID)).thenReturn(bridge);
+        when(bridge.getStatus()).thenReturn(ThingStatus.ONLINE);
         when(bridge.getHandler()).thenReturn(coreHandler);
         when(coreHandler.getTransport()).thenReturn(transport);
         doAnswer(invocation -> {
@@ -150,11 +152,24 @@ public class RoonZoneHandlerTest {
     public void anAbsentZoneIsOfflineUntilTheCoreReportsIt() {
         handler.initialize();
         assertEquals(ThingStatus.OFFLINE, lastStatus().getStatus());
-        assertEquals(ThingStatusDetail.COMMUNICATION_ERROR, lastStatus().getStatusDetail());
+        assertEquals(ThingStatusDetail.GONE, lastStatus().getStatusDetail());
 
         streamPlayingZone();
         assertEquals(ThingStatus.ONLINE, lastStatus().getStatus());
         assertEquals(new StringType("Track"), states.get(RoonBindingConstants.CHANNEL_TITLE));
+    }
+
+    @Test
+    public void underABridgeThatIsNotOnlineTheAbsentZoneIsTheBridgesDoing() {
+        // nothing is reported while the core is not connected, at initialize just as on a later REFRESH
+        when(bridge.getStatus()).thenReturn(ThingStatus.OFFLINE);
+        handler.initialize();
+        assertEquals(ThingStatusDetail.BRIDGE_OFFLINE, lastStatus().getStatusDetail());
+
+        statuses.clear();
+        handler.handleCommand(new ChannelUID(thingUID, RoonBindingConstants.CHANNEL_TITLE), RefreshType.REFRESH);
+        assertEquals(ThingStatus.OFFLINE, lastStatus().getStatus());
+        assertEquals(ThingStatusDetail.BRIDGE_OFFLINE, lastStatus().getStatusDetail());
     }
 
     @Test
@@ -218,7 +233,22 @@ public class RoonZoneHandlerTest {
 
         transport.detach();
         assertEquals(ThingStatus.OFFLINE, lastStatus().getStatus());
-        assertEquals(ThingStatusDetail.COMMUNICATION_ERROR, lastStatus().getStatusDetail());
+        assertEquals(ThingStatusDetail.BRIDGE_OFFLINE, lastStatus().getStatusDetail());
+    }
+
+    @Test
+    public void aLateZoneEventCannotOutliveTheConnection() {
+        streamPlayingZone();
+        handler.initialize();
+        transport.detach();
+        states.clear();
+
+        // an event already under way when the session ended, landing on its thread after the clear: rendering
+        // what the event carries would put the Thing back ONLINE with stale state while nothing is connected
+        handler.zoneUpdated(ApiTestSupport.zone("{\"zone_id\":\"" + ZONE_ID + "\",\"state\":\"playing\"}"));
+        assertEquals(ThingStatus.OFFLINE, lastStatus().getStatus());
+        assertEquals(ThingStatusDetail.BRIDGE_OFFLINE, lastStatus().getStatusDetail());
+        assertTrue(states.isEmpty());
     }
 
     @Test
@@ -226,11 +256,14 @@ public class RoonZoneHandlerTest {
         streamPlayingZone();
         handler.initialize();
 
+        // the framework updates the Bridge's status before it notifies the children
+        when(bridge.getStatus()).thenReturn(ThingStatus.OFFLINE);
         handler.bridgeStatusChanged(
                 new ThingStatusInfo(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR, "core unreachable"));
         assertEquals(ThingStatus.OFFLINE, lastStatus().getStatus());
         assertEquals(ThingStatusDetail.BRIDGE_OFFLINE, lastStatus().getStatusDetail());
 
+        when(bridge.getStatus()).thenReturn(ThingStatus.ONLINE);
         handler.bridgeStatusChanged(new ThingStatusInfo(ThingStatus.ONLINE, ThingStatusDetail.NONE, null));
         assertEquals(ThingStatus.ONLINE, lastStatus().getStatus());
     }
@@ -242,6 +275,18 @@ public class RoonZoneHandlerTest {
         states.clear();
 
         handler.handleCommand(new ChannelUID(thingUID, RoonBindingConstants.CHANNEL_TITLE), RefreshType.REFRESH);
+        assertEquals(new StringType("Track"), states.get(RoonBindingConstants.CHANNEL_TITLE));
+    }
+
+    @Test
+    public void aNewlyLinkedChannelIsRenderedAtOnce() {
+        streamPlayingZone();
+        handler.initialize();
+        states.clear();
+
+        // nothing else would push the state to the new item before the next zone event, and on a paused
+        // zone that can be a long way off
+        handler.channelLinked(new ChannelUID(thingUID, RoonBindingConstants.CHANNEL_TITLE));
         assertEquals(new StringType("Track"), states.get(RoonBindingConstants.CHANNEL_TITLE));
     }
 
@@ -523,6 +568,62 @@ public class RoonZoneHandlerTest {
         command(RoonBindingConstants.CHANNEL_ALBUM_ART, RefreshType.REFRESH);
         answerImage(onlyImageRequest("key-a", 500), jpeg, "image/jpeg");
         assertEquals(new RawType(jpeg, "image/jpeg"), states.get(RoonBindingConstants.CHANNEL_ALBUM_ART));
+    }
+
+    @Test
+    public void aFurtherLinkOnTheArtChannelGetsTheArtDelivered() {
+        linkAlbumArt();
+        handler.initialize();
+        streamZoneWithArt("key-a");
+        byte[] jpeg = { 7, 7 };
+        answerImage(session.onlyRequest(), jpeg, "image/jpeg");
+        session.requests.clear();
+        states.clear();
+
+        // the art is on show — for the items linked so far; one linked now holds nothing yet
+        handler.channelLinked(new ChannelUID(thingUID, RoonBindingConstants.CHANNEL_ALBUM_ART));
+        answerImage(onlyImageRequest("key-a", 500), jpeg, "image/jpeg");
+        assertEquals(new RawType(jpeg, "image/jpeg"), states.get(RoonBindingConstants.CHANNEL_ALBUM_ART));
+    }
+
+    @Test
+    public void aChangedArtSizeRefetchesTheCurrentArt() {
+        linkAlbumArt();
+        handler.initialize();
+        streamZoneWithArt("key-a");
+        answerImage(onlyImageRequest("key-a", 500), new byte[] { 1 }, "image/jpeg");
+        session.requests.clear();
+
+        // a configuration change re-initializes the same handler instance
+        handler.dispose();
+        when(thing.getConfiguration()).thenReturn(new Configuration(Map.of("zoneId", ZONE_ID, "albumArtSize", 1200)));
+        handler.initialize();
+        onlyImageRequest("key-a", 1200);
+    }
+
+    @Test
+    public void anArtFetchFromBeforeAReconfigurationIsDropped() {
+        linkAlbumArt();
+        handler.initialize();
+        streamZoneWithArt("key-a");
+        FakeRoonSession.Requested oldFetch = onlyImageRequest("key-a", 500);
+        session.requests.clear();
+
+        // the size changes while the 500 px fetch is still on the wire
+        handler.dispose();
+        when(thing.getConfiguration()).thenReturn(new Configuration(Map.of("zoneId", ZONE_ID, "albumArtSize", 1200)));
+        handler.initialize();
+        FakeRoonSession.Requested newFetch = onlyImageRequest("key-a", 1200);
+        session.requests.clear();
+
+        // the old answer lands late: it must neither show nor disturb the fetch that replaced it
+        answerImage(oldFetch, new byte[] { 5 }, "image/jpeg");
+        assertNull(states.get(RoonBindingConstants.CHANNEL_ALBUM_ART));
+        assertTrue(session.requests.isEmpty());
+
+        byte[] current = { 12 };
+        answerImage(newFetch, current, "image/jpeg");
+        assertEquals(new RawType(current, "image/jpeg"), states.get(RoonBindingConstants.CHANNEL_ALBUM_ART));
     }
 
     @Test

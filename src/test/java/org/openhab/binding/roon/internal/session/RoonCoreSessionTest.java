@@ -14,8 +14,6 @@ package org.openhab.binding.roon.internal.session;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -78,20 +76,24 @@ public class RoonCoreSessionTest {
     /** Collects every session event. */
     private static class RecordingListener implements RoonSessionListener {
         final List<Boolean> pendingWithToken = new ArrayList<>();
-        final List<RoonRegistration> registrations = new ArrayList<>();
+        final List<RoonCoreInfo> pendingCores = new ArrayList<>();
         final List<RoonSession> registeredSessions = new ArrayList<>();
+        final List<RoonCoreInfo> registeredCores = new ArrayList<>();
+        final List<@Nullable String> registeredTokens = new ArrayList<>();
         final List<RoonSessionEndReason> endReasons = new ArrayList<>();
         final List<@Nullable String> endDetails = new ArrayList<>();
 
         @Override
         public void onRegistrationPending(RoonCoreInfo coreInfo, boolean withToken) {
+            pendingCores.add(coreInfo);
             pendingWithToken.add(withToken);
         }
 
         @Override
-        public void onRegistered(RoonSession session, RoonRegistration registration) {
+        public void onRegistered(RoonSession session, RoonCoreInfo coreInfo, @Nullable String token) {
             registeredSessions.add(session);
-            registrations.add(registration);
+            registeredCores.add(coreInfo);
+            registeredTokens.add(token);
         }
 
         @Override
@@ -170,10 +172,8 @@ public class RoonCoreSessionTest {
         assertNull(body.get("token"));
 
         assertEquals(List.of(false), listener.pendingWithToken);
-        RoonCoreInfo coreInfo = session.getCoreInfo();
-        assertNotNull(coreInfo);
-        assertEquals(CORE_ID, coreInfo.getCoreId());
-        assertFalse(session.isRegistered());
+        assertEquals(CORE_ID, listener.pendingCores.get(0).getCoreId());
+        assertTrue(listener.registeredTokens.isEmpty());
 
         // from the moment register is received the core pings every 2 seconds; the answer must be the exact
         // bodyless COMPLETE Success the live core accepted continuously
@@ -184,29 +184,25 @@ public class RoonCoreSessionTest {
 
         coreRegisters(TOKEN);
 
-        assertEquals(1, listener.registrations.size());
-        RoonRegistration registration = listener.registrations.get(0);
-        assertEquals(TOKEN, registration.getToken());
-        assertEquals(CORE_ID, registration.getCoreInfo().getCoreId());
-        assertEquals(List.of("com.roonlabs.transport:2", "com.roonlabs.image:1", "com.roonlabs.browse:1"),
-                registration.getGrantedServices());
-        assertEquals(9330, registration.getHttpPort());
-        assertEquals("192.168.1.10", registration.getExtensionHost());
-        assertTrue(session.isRegistered());
+        assertEquals(List.of(TOKEN), listener.registeredTokens);
+        assertEquals(CORE_ID, listener.registeredCores.get(0).getCoreId());
+        assertEquals("Test Core", listener.registeredCores.get(0).getDisplayName());
+        // the registered event names the session it is about, so consumers never guess
+        assertEquals(List.of(session), listener.registeredSessions);
         assertTrue(listener.endReasons.isEmpty());
     }
 
     @Test
     public void storedTokenIsPresentedAndConfirmedSilently() throws Exception {
         storedToken = TOKEN;
-        RoonCoreSession session = open(CORE_ID);
+        open(CORE_ID);
         coreAnswersInfo();
 
         assertEquals(TOKEN, sentRegisterBody().get("token").getAsString());
         assertEquals(List.of(true), listener.pendingWithToken);
 
         coreRegisters(TOKEN);
-        assertTrue(session.isRegistered());
+        assertEquals(List.of(TOKEN), listener.registeredTokens);
     }
 
     @Test
@@ -217,9 +213,32 @@ public class RoonCoreSessionTest {
         coreRegisters(TOKEN);
         coreRegisters(NEW_TOKEN);
 
-        assertEquals(2, listener.registrations.size());
-        assertEquals(NEW_TOKEN, listener.registrations.get(1).getToken());
+        assertEquals(List.of(TOKEN, NEW_TOKEN), listener.registeredTokens);
         assertTrue(listener.endReasons.isEmpty());
+    }
+
+    @Test
+    public void aRegisteredWithoutATokenIsStillDelivered() throws Exception {
+        open(CORE_ID);
+        coreAnswersInfo();
+        transport().deliver(MooMessage.continuation("Registered").requestId(1)
+                .jsonBody("{\"core_id\":\"" + CORE_ID + "\"}").build());
+
+        assertEquals(1, listener.registeredTokens.size());
+        assertNull(listener.registeredTokens.get(0));
+        assertTrue(listener.endReasons.isEmpty());
+    }
+
+    @Test
+    public void noEventFollowsAnEndThatTheRegisterSendBroughtAbout() throws Exception {
+        open(CORE_ID);
+        // the transport reports a failed write by closing, on the writing thread: the register send itself
+        // ends the session, and the info handler that sent it is still on the stack afterwards
+        transport().onNextSend = () -> transport().deliverClosed("connection reset (test)");
+        coreAnswersInfo();
+
+        assertEquals(List.of(RoonSessionEndReason.CONNECTION_LOST), listener.endReasons);
+        assertTrue(listener.pendingWithToken.isEmpty(), "onEnded is the terminal event; nothing may follow it");
     }
 
     @Test
@@ -228,11 +247,11 @@ public class RoonCoreSessionTest {
         coreAnswersInfo();
         transport().deliver(MooMessage.continuation("SomethingNew").requestId(1).jsonBody("{\"x\":1}").build());
 
-        assertTrue(listener.registrations.isEmpty());
+        assertTrue(listener.registeredTokens.isEmpty());
         assertTrue(listener.endReasons.isEmpty());
 
         coreRegisters(TOKEN);
-        assertEquals(1, listener.registrations.size());
+        assertEquals(List.of(TOKEN), listener.registeredTokens);
     }
 
     @Test
@@ -360,7 +379,7 @@ public class RoonCoreSessionTest {
 
         assertEquals(List.of(RoonSessionEndReason.CONNECTION_LOST), listener.endReasons);
         assertEquals("connection reset", listener.endDetails.get(0));
-        assertFalse(session.isRegistered());
+        assertTrue(session.isEnded());
     }
 
     @Test
@@ -375,7 +394,7 @@ public class RoonCoreSessionTest {
 
         assertEquals(List.of(RoonSessionEndReason.LOCAL_CLOSE), listener.endReasons);
         assertTrue(transport().closeCalled);
-        assertFalse(session.isRegistered());
+        assertTrue(session.isEnded());
     }
 
     @Test
@@ -411,8 +430,6 @@ public class RoonCoreSessionTest {
         RoonCoreSession session = open(null);
         coreAnswersInfo();
         coreRegisters(TOKEN);
-        // the registered event names the session it is about, so consumers never guess
-        assertEquals(List.of(session), listener.registeredSessions);
 
         List<MooRpcResponse> responses = new ArrayList<>();
         MooRpcCallback recording = new MooRpcCallback() {
@@ -425,14 +442,14 @@ public class RoonCoreSessionTest {
             public void onConnectionLost() {
             }
         };
-        session.subscribe("com.roonlabs.transport:2", "zones", null, recording);
+        session.subscribe("com.roonlabs.transport:2", "zones", recording);
         MooMessage first = transport().lastSent();
         assertEquals("com.roonlabs.transport:2", first.getService());
         assertEquals("subscribe_zones", first.getName());
         assertEquals(2, first.getRequestId());
         assertEquals("{\"subscription_key\":0}", first.bodyAsUtf8());
 
-        session.subscribe("com.roonlabs.transport:2", "outputs", null, recording);
+        session.subscribe("com.roonlabs.transport:2", "outputs", recording);
         MooMessage second = transport().lastSent();
         assertEquals("subscribe_outputs", second.getName());
         assertEquals(3, second.getRequestId());
@@ -444,81 +461,6 @@ public class RoonCoreSessionTest {
         assertEquals(2, responses.size());
         assertEquals("Subscribed", responses.get(0).getName());
         assertEquals("Changed", responses.get(1).getName());
-    }
-
-    @Test
-    public void subscribeMergesExtraArgsWithoutMutatingThem() throws Exception {
-        RoonCoreSession session = open(null);
-        coreAnswersInfo();
-        coreRegisters(TOKEN);
-
-        JsonObject args = new JsonObject();
-        args.addProperty("zone_or_output_id", "1601aa");
-        session.subscribe("com.roonlabs.transport:2", "queue", args, new MooRpcCallback() {
-            @Override
-            public void onResponse(MooRpcResponse response) {
-            }
-
-            @Override
-            public void onConnectionLost() {
-            }
-        });
-
-        JsonObject sentBody = JsonParser.parseString(String.valueOf(transport().lastSent().bodyAsUtf8()))
-                .getAsJsonObject();
-        assertEquals("1601aa", sentBody.get("zone_or_output_id").getAsString());
-        assertEquals(0, sentBody.get("subscription_key").getAsInt());
-        assertFalse(args.has("subscription_key"), "the caller's args object must not be written into");
-    }
-
-    @Test
-    public void unsubscribeSendsTheKeyExactlyOnce() throws Exception {
-        RoonCoreSession session = open(null);
-        coreAnswersInfo();
-        coreRegisters(TOKEN);
-
-        RoonSubscription subscription = session.subscribe("com.roonlabs.transport:2", "zones", null,
-                new MooRpcCallback() {
-                    @Override
-                    public void onResponse(MooRpcResponse response) {
-                    }
-
-                    @Override
-                    public void onConnectionLost() {
-                    }
-                });
-        int framesBefore = transport().sentFrames.size();
-
-        subscription.unsubscribe();
-        MooMessage sent = transport().lastSent();
-        assertEquals("unsubscribe_zones", sent.getName());
-        assertEquals("{\"subscription_key\":0}", sent.bodyAsUtf8());
-        assertEquals(framesBefore + 1, transport().sentFrames.size());
-
-        subscription.unsubscribe();
-        assertEquals(framesBefore + 1, transport().sentFrames.size(), "unsubscribing twice must not send twice");
-    }
-
-    @Test
-    public void unsubscribeAfterTheSessionEndedDoesNothing() throws Exception {
-        RoonCoreSession session = open(null);
-        coreAnswersInfo();
-        coreRegisters(TOKEN);
-        RoonSubscription subscription = session.subscribe("com.roonlabs.transport:2", "zones", null,
-                new MooRpcCallback() {
-                    @Override
-                    public void onResponse(MooRpcResponse response) {
-                    }
-
-                    @Override
-                    public void onConnectionLost() {
-                    }
-                });
-        session.close();
-        int framesBefore = transport().sentFrames.size();
-
-        subscription.unsubscribe();
-        assertEquals(framesBefore, transport().sentFrames.size());
     }
 
     @Test

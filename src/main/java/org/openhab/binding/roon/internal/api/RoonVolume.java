@@ -20,23 +20,22 @@ import com.google.gson.JsonObject;
 /**
  * An output's volume control state. Only volume-capable outputs carry one at all, and the scale depends on the
  * device: type {@code number} (typically 0..100), {@code db} (e.g. -80..0), or {@code incremental}
- * (up/down steps only — no absolute value or range).
+ * (up/down steps only — no absolute value or range). What tells them apart here is the range itself: a scale
+ * without one cannot be mapped to a percentage, whatever it is called.
  *
  * @author Fohdeesha - Initial contribution
  */
 @NonNullByDefault
 public final class RoonVolume {
 
-    private final @Nullable String type;
     private final @Nullable Double min;
     private final @Nullable Double max;
     private final @Nullable Double value;
     private final @Nullable Double step;
     private final boolean muted;
 
-    RoonVolume(@Nullable String type, @Nullable Double min, @Nullable Double max, @Nullable Double value,
-            @Nullable Double step, boolean muted) {
-        this.type = type;
+    RoonVolume(@Nullable Double min, @Nullable Double max, @Nullable Double value, @Nullable Double step,
+            boolean muted) {
         this.min = min;
         this.max = max;
         this.value = value;
@@ -46,34 +45,8 @@ public final class RoonVolume {
 
     /** Parses a {@code volume} object. */
     static RoonVolume fromJson(JsonObject json) {
-        return new RoonVolume(JsonFields.string(json, "type"), JsonFields.decimal(json, "min"),
-                JsonFields.decimal(json, "max"), JsonFields.decimal(json, "value"), JsonFields.decimal(json, "step"),
-                JsonFields.bool(json, "is_muted", false));
-    }
-
-    /** Returns the scale type: {@code number}, {@code db}, or {@code incremental}; {@code null} if unstated. */
-    public @Nullable String getType() {
-        return type;
-    }
-
-    /** Returns the lowest settable value in the output's native scale, or {@code null} if it has no range. */
-    public @Nullable Double getMin() {
-        return min;
-    }
-
-    /** Returns the highest settable value in the output's native scale, or {@code null} if it has no range. */
-    public @Nullable Double getMax() {
-        return max;
-    }
-
-    /** Returns the current value in the output's native scale, or {@code null} if it has none. */
-    public @Nullable Double getValue() {
-        return value;
-    }
-
-    /** Returns the device's step size in its native scale, or {@code null} if unstated. */
-    public @Nullable Double getStep() {
-        return step;
+        return new RoonVolume(JsonFields.decimal(json, "min"), JsonFields.decimal(json, "max"),
+                JsonFields.decimal(json, "value"), JsonFields.decimal(json, "step"), JsonFields.bool(json, "is_muted"));
     }
 
     /** Returns whether the output is muted. */
@@ -125,6 +98,6 @@ public final class RoonVolume {
 
     @Override
     public String toString() {
-        return "RoonVolume [type=" + type + ", value=" + value + " (" + min + ".." + max + "), muted=" + muted + "]";
+        return "RoonVolume [value=" + value + " (" + min + ".." + max + "), muted=" + muted + "]";
     }
 }

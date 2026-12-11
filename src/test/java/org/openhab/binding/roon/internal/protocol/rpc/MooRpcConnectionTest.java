@@ -139,7 +139,6 @@ public class MooRpcConnectionTest {
         assertEquals(1, closeReasons.size());
         assertNotNull(closeReasons.get(0));
         assertTrue(transport.abortCalled);
-        assertTrue(rpc.isClosed());
     }
 
     @Test
@@ -224,8 +223,9 @@ public class MooRpcConnectionTest {
 
         assertThrows(IOException.class, () -> rpc.sendRequest("com.roonlabs.registry:1", "info", null, callback));
 
-        // the entry is gone: a (hypothetical) response for that id is unknown and would be fatal — but the
-        // callback itself must never fire
+        // the caller has its answer in the exception: the callback is unregistered, so even the connection
+        // going down afterwards must not reach it
+        rpc.close();
         assertEquals(0, callback.responses.size());
         assertEquals(0, callback.lostCount.get());
     }
@@ -239,7 +239,6 @@ public class MooRpcConnectionTest {
 
         transport.deliver(MooMessage.request("com.roonlabs.ping:1", "ping").requestId(1).build());
         assertTrue(closeReasons.isEmpty());
-        assertFalse(rpc.isClosed());
 
         // and a later, healthy exchange still works
         RecordingCallback callback = new RecordingCallback();
