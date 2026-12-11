@@ -15,14 +15,15 @@ package org.openhab.binding.roon.internal.transport;
 import java.io.IOException;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.net.http.HttpClient;
+import java.net.http.WebSocket;
+import java.time.Duration;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 import org.eclipse.jdt.annotation.NonNullByDefault;
-import org.eclipse.jetty.websocket.api.Session;
-import org.eclipse.jetty.websocket.client.WebSocketClient;
 import org.openhab.binding.roon.internal.protocol.rpc.MooTransport;
 import org.openhab.binding.roon.internal.protocol.rpc.MooTransportConnector;
 import org.openhab.binding.roon.internal.protocol.rpc.MooTransportListener;
@@ -33,26 +34,26 @@ import org.openhab.binding.roon.internal.protocol.rpc.MooTransportListener;
  * @author Fohdeesha - Initial contribution
  */
 @NonNullByDefault
-public class JettyMooTransportConnector implements MooTransportConnector {
+public class WebSocketMooTransportConnector implements MooTransportConnector {
 
-    private static final long CONNECT_TIMEOUT_SECONDS = 10;
+    private static final long CONNECT_TIMEOUT_MILLIS = 10_000;
 
-    private final WebSocketClient client;
-    private final long connectTimeoutSeconds;
+    private final HttpClient client;
+    private final long connectTimeoutMillis;
 
     /**
      * Creates the connector.
      *
-     * @param client the started Jetty client to dial with
+     * @param client the client to dial with
      */
-    public JettyMooTransportConnector(WebSocketClient client) {
-        this(client, CONNECT_TIMEOUT_SECONDS);
+    public WebSocketMooTransportConnector(HttpClient client) {
+        this(client, CONNECT_TIMEOUT_MILLIS);
     }
 
     // package-private so tests can shrink the wait
-    JettyMooTransportConnector(WebSocketClient client, long connectTimeoutSeconds) {
+    WebSocketMooTransportConnector(HttpClient client, long connectTimeoutMillis) {
         this.client = client;
-        this.connectTimeoutSeconds = connectTimeoutSeconds;
+        this.connectTimeoutMillis = connectTimeoutMillis;
     }
 
     @Override
@@ -64,33 +65,34 @@ public class JettyMooTransportConnector implements MooTransportConnector {
         } catch (URISyntaxException e) {
             throw new IOException("not a usable host: " + e.getMessage(), e);
         }
-        JettyMooTransport transport = new JettyMooTransport(listener);
-        Future<Session> future;
+        WebSocketMooTransport transport = new WebSocketMooTransport(listener);
+        CompletableFuture<WebSocket> opening;
         try {
-            future = client.connect(transport, uri);
+            opening = client.newWebSocketBuilder().connectTimeout(Duration.ofMillis(connectTimeoutMillis))
+                    .buildAsync(uri, transport);
         } catch (RuntimeException e) {
             throw new IOException("cannot start connecting to " + uri + ": " + e.getMessage(), e);
         }
+        WebSocket webSocket;
         try {
-            future.get(connectTimeoutSeconds, TimeUnit.SECONDS);
+            webSocket = opening.get(connectTimeoutMillis, TimeUnit.MILLISECONDS);
         } catch (TimeoutException e) {
-            // the abort terminates the transport, so a session that still completes the upgrade after the
-            // cancel is disconnected on arrival instead of sitting open with no owner
-            future.cancel(true);
+            // the abort terminates the transport, so a connection that still completes its handshake after the
+            // cancel is dropped on arrival instead of sitting open with no owner
+            opening.cancel(true);
             transport.abort();
             throw new IOException("connecting to " + uri + " timed out");
         } catch (ExecutionException e) {
             transport.abort();
-            Throwable cause = e.getCause();
-            throw new IOException(
-                    "connecting to " + uri + " failed: " + (cause == null ? e.getMessage() : cause.getMessage()),
-                    cause == null ? e : cause);
+            Throwable cause = WebSocketMooTransport.causeOf(e);
+            throw new IOException("connecting to " + uri + " failed: " + WebSocketMooTransport.describe(cause), cause);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            future.cancel(true);
+            opening.cancel(true);
             transport.abort();
             throw new IOException("connecting to " + uri + " was interrupted");
         }
+        transport.opened(webSocket);
         return transport;
     }
 }

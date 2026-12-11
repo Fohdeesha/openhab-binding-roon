@@ -594,10 +594,10 @@ public class RoonZoneHandlerTest {
         answerImage(onlyImageRequest("key-a", 500), new byte[] { 1 }, "image/jpeg");
         session.requests.clear();
 
-        // a configuration change re-initializes the same handler instance
-        handler.dispose();
+        // a configuration change reaches the same handler instance as openHAB delivers it: thingUpdated, which
+        // disposes and re-initializes it (openHAB 5 also refreshes its cached configuration there)
         when(thing.getConfiguration()).thenReturn(new Configuration(Map.of("zoneId", ZONE_ID, "albumArtSize", 1200)));
-        handler.initialize();
+        handler.thingUpdated(thing);
         onlyImageRequest("key-a", 1200);
     }
 
@@ -610,9 +610,8 @@ public class RoonZoneHandlerTest {
         session.requests.clear();
 
         // the size changes while the 500 px fetch is still on the wire
-        handler.dispose();
         when(thing.getConfiguration()).thenReturn(new Configuration(Map.of("zoneId", ZONE_ID, "albumArtSize", 1200)));
-        handler.initialize();
+        handler.thingUpdated(thing);
         FakeRoonSession.Requested newFetch = onlyImageRequest("key-a", 1200);
         session.requests.clear();
 

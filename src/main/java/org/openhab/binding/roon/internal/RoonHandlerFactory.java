@@ -20,8 +20,7 @@ import org.openhab.binding.roon.internal.handler.RoonCoreBridgeHandler;
 import org.openhab.binding.roon.internal.handler.RoonOutputHandler;
 import org.openhab.binding.roon.internal.handler.RoonZoneHandler;
 import org.openhab.binding.roon.internal.protocol.sood.SoodDiscoveryClient;
-import org.openhab.binding.roon.internal.transport.JettyRoonSessionOpener;
-import org.openhab.core.io.net.http.WebSocketFactory;
+import org.openhab.binding.roon.internal.transport.WebSocketRoonSessionOpener;
 import org.openhab.core.storage.Storage;
 import org.openhab.core.storage.StorageService;
 import org.openhab.core.thing.Bridge;
@@ -48,12 +47,10 @@ public class RoonHandlerFactory extends BaseThingHandlerFactory {
     private static final Set<ThingTypeUID> SUPPORTED_THING_TYPES_UIDS = Set.of(RoonBindingConstants.THING_TYPE_CORE,
             RoonBindingConstants.THING_TYPE_ZONE, RoonBindingConstants.THING_TYPE_OUTPUT);
 
-    private final WebSocketFactory webSocketFactory;
     private final StorageService storageService;
 
     @Activate
-    public RoonHandlerFactory(@Reference WebSocketFactory webSocketFactory, @Reference StorageService storageService) {
-        this.webSocketFactory = webSocketFactory;
+    public RoonHandlerFactory(@Reference StorageService storageService) {
         this.storageService = storageService;
     }
 
@@ -67,7 +64,7 @@ public class RoonHandlerFactory extends BaseThingHandlerFactory {
         if (RoonBindingConstants.THING_TYPE_CORE.equals(thing.getThingTypeUID()) && thing instanceof Bridge bridge) {
             Storage<String> tokenStorage = storageService.getStorage(RoonBindingConstants.TOKEN_STORAGE_NAME,
                     getClass().getClassLoader());
-            return new RoonCoreBridgeHandler(bridge, new JettyRoonSessionOpener(webSocketFactory, displayVersion()),
+            return new RoonCoreBridgeHandler(bridge, new WebSocketRoonSessionOpener(displayVersion()),
                     new SoodDiscoveryClient()::locate, tokenStorage);
         }
         if (RoonBindingConstants.THING_TYPE_ZONE.equals(thing.getThingTypeUID())) {

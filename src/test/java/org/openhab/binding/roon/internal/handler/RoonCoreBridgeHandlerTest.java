@@ -578,8 +578,8 @@ public class RoonCoreBridgeHandlerTest {
     @Test
     public void aRuntimeFailureInAConnectAttemptStillSchedulesTheRetry() throws Exception {
         // the reconnect loop is fed only by each cycle scheduling the next; an unchecked exception out of the
-        // opener (e.g. a stopped Jetty client) must not end it silently
-        opener.runtimeFailures.add(new IllegalStateException("jetty client stopped (test)"));
+        // opener (e.g. a client that refuses new connections) must not end it silently
+        opener.runtimeFailures.add(new IllegalStateException("client shut down (test)"));
         createHandler(Map.of("host", "192.168.1.25")).initialize();
 
         OpenCall failed = awaitOpen();

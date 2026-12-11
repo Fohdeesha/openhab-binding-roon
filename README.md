@@ -17,7 +17,7 @@ the official openHAB add-ons
 4. In Roon, go to Settings → Extensions and enable **openHAB Roon Binding**.
 5. Your zones and outputs show up in the Inbox. Add the ones you want.
 
-Needs openHAB 4.3 (tested on 4.3.7). openHAB 5 isn't supported yet.
+Works on openHAB 4.3 and 5.x, same JAR for both.
 
 To update, delete the old JAR from `addons` and drop in the new one. You won't have to enable it in Roon again.
 
@@ -112,7 +112,6 @@ Dimmer      Bedroom_Volume   { channel="roon:output:home:bedroom:volume" }
 
 - Grouping zones and moving playback between them
 - Browsing or searching your library
-- openHAB 5
 
 ## Building
 
