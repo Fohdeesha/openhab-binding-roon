@@ -1,83 +1,93 @@
 # Roon Binding
 
-An [openHAB](https://www.openhab.org) binding for [Roon](https://roonlabs.com). It finds the
-Roon Core on your network and exposes its zones and outputs as Things: playback control,
-now-playing metadata with album art, volume and mute.
+Control [Roon](https://roonlabs.com) from [openHAB](https://www.openhab.org): play, pause, skip, seek, shuffle and
+repeat, see what's playing with album art, and set volume and mute on each output.
 
-The binding speaks Roon's native extension protocol (SOOD discovery, MOO messages over
-WebSocket) with a client written from scratch in Java, using only what the openHAB runtime
-already provides. No third-party dependencies and no sidecar process.
+It talks to the Roon Core directly, so there's nothing else to install or run. It's a community binding, not part of
+the official openHAB add-ons (yet).
 
-## Supported Things
+## Install
 
-| Thing       | Type                 | What it is                                                  |
-|-------------|----------------------|-------------------------------------------------------------|
-| Roon Core   | `roon:core` (Bridge) | The Roon Core (Roon Server)                                 |
-| Roon Zone   | `roon:zone`          | A playback zone: one or more outputs playing the same thing |
-| Roon Output | `roon:output`        | One audio output device                                     |
+1. Download the JAR from the [latest release](https://github.com/Fohdeesha/openhab-binding-roon/releases/latest).
+2. Drop it in openHAB's `addons` folder:
+   - Linux packages and openHABian: `/usr/share/openhab/addons`
+   - Docker: `/openhab/addons`
+   - Windows or manual installs: `addons` in the openHAB folder
+3. Your Roon Core shows up in the Inbox. Add it.
+4. In Roon, go to Settings → Extensions and enable **openHAB Roon Binding**.
+5. Your zones and outputs show up in the Inbox. Add the ones you want.
 
-Grouping outputs in Roon forms a new zone with a new id, so the Thing of a grouped zone lasts
-only as long as that grouping. Outputs keep their identity however they are grouped.
+Needs openHAB 4.3 (tested on 4.3.7). openHAB 5 isn't supported yet.
 
-## Setup
+To update, swap in the new JAR. You won't have to enable it in Roon again.
 
-1. Copy the JAR into openHAB's `addons/` folder.
-2. The core appears in the inbox; add it. (Or create the Bridge by hand and give it the
-   core's `host`.)
-3. In Roon, open *Settings → Extensions* and enable **openHAB Roon Binding**. Until then the
-   Bridge waits as `OFFLINE (CONFIGURATION_PENDING)`. This is needed once: openHAB stores the
-   pairing token, and removing the Bridge forgets it.
-4. The core's zones and outputs appear in the inbox.
+### Core not showing up?
 
-## Configuration
+Discovery only works when openHAB and Roon are on the same network (for Docker, that means host networking). If
+that's not your setup, add a Roon Core Thing by hand and set its Host to the core's IP.
 
-Bridge `roon:core` (set at least one of `uniqueId` and `host`):
+## Things
 
-| Parameter  | Description                                                                                             |
-|------------|---------------------------------------------------------------------------------------------------------|
-| `uniqueId` | Id of the core, filled by discovery. The core is located on the network by it, so its address may change. |
-| `host`     | Host name or IP address, for networks where discovery cannot work. Tried first when both are set.       |
-| `port`     | Port of the core's HTTP API. Only used with `host`. Default `9330`.                                     |
+| Thing         | What it is                                         |
+|---------------|----------------------------------------------------|
+| `roon:core`   | Your Roon Core, the Bridge for everything else     |
+| `roon:zone`   | A zone: one or more outputs playing the same thing |
+| `roon:output` | A single audio device                              |
 
-Thing `roon:zone`:
+Grouping outputs in Roon makes a new zone with a new id, so a zone Thing for a group only lasts as long as the group.
+Outputs stay the same however you group them.
 
-| Parameter      | Description                                                              |
-|----------------|--------------------------------------------------------------------------|
-| `zoneId`       | Id of the zone, filled by discovery.                                     |
-| `albumArtSize` | Size in pixels the album art is fetched at, 100 to 2000. Default `500`.  |
+Removing the Roon Core Thing forgets the pairing, so you'd have to enable the extension in Roon again.
 
-Thing `roon:output`: `outputId`, filled by discovery.
+### Settings
+
+Roon Core (needs `uniqueId`, `host`, or both):
+
+| Setting    | What it does                                                                                 |
+|------------|----------------------------------------------------------------------------------------------|
+| `uniqueId` | The core's id. Discovery fills it in and uses it to find the core even if its IP changes.   |
+| `host`     | The core's IP or host name, for when discovery can't reach it. Tried first if both are set. |
+| `port`     | The core's API port, only used with `host`. Default `9330`.                                 |
+
+Roon Zone: `zoneId` (filled in by discovery) and `albumArtSize`, the size album art is fetched at (100 to 2000 px,
+default 500).
+
+Roon Output: `outputId` (filled in by discovery).
 
 ## Channels
 
 Zone:
 
-| Channel    | Item type   | Description                                                                         |
-|------------|-------------|-------------------------------------------------------------------------------------|
-| `control`  | Player      | Play, pause, next, previous. Rewind and fast-forward skip 10 seconds.               |
-| `stop`     | Switch      | `ON` stops playback and releases the audio device. Holds no state.                  |
-| `state`    | String      | `playing`, `loading`, `paused` or `stopped`. Read-only.                             |
-| `title`    | String      | Read-only.                                                                          |
-| `artist`   | String      | Read-only.                                                                          |
-| `album`    | String      | Read-only.                                                                          |
-| `albumArt` | Image       | Cover art of the current track. Read-only; fetched only while an item is linked.    |
-| `duration` | Number:Time | Length of the current track. Read-only.                                             |
-| `position` | Number:Time | Position within the track. Sending a time seeks.                                    |
-| `shuffle`  | Switch      |                                                                                     |
-| `repeat`   | String      | `disabled`, `loop` or `loop_one`. The command `next` cycles through them.           |
-| `zoneName` | String      | The zone's name in Roon. Read-only, advanced.                                       |
+| Channel    | Type        | Notes                                                                  |
+|------------|-------------|------------------------------------------------------------------------|
+| `control`  | Player      | Play, pause, next, previous. Rewind and fast-forward jump 10 seconds. |
+| `stop`     | Switch      | Send `ON` to stop and free up the audio device.                        |
+| `state`    | String      | `playing`, `loading`, `paused` or `stopped`. Read-only.                |
+| `title`    | String      | Read-only.                                                             |
+| `artist`   | String      | Read-only.                                                             |
+| `album`    | String      | Read-only.                                                             |
+| `albumArt` | Image       | Cover of the current track. Read-only, only fetched while it's linked. |
+| `duration` | Number:Time | Track length. Read-only.                                               |
+| `position` | Number:Time | Where you are in the track. Send a time to seek.                       |
+| `shuffle`  | Switch      |                                                                        |
+| `repeat`   | String      | `disabled`, `loop` or `loop_one`. Send `next` to cycle through them.   |
+| `zoneName` | String      | The zone's name in Roon. Read-only, advanced.                          |
 
 Output:
 
-| Channel  | Item type | Description                                                                                         |
-|----------|-----------|-----------------------------------------------------------------------------------------------------|
-| `volume` | Dimmer    | Percent of the device's range. `INCREASE`/`DECREASE` move one device step; `ON`/`OFF` unmute/mute.  |
-| `mute`   | Switch    |                                                                                                     |
+| Channel  | Type   | Notes                                                                                        |
+|----------|--------|----------------------------------------------------------------------------------------------|
+| `volume` | Dimmer | Percent of the device's range. `INCREASE`/`DECREASE` move one step, `ON`/`OFF` unmute/mute. |
+| `mute`   | Switch |                                                                                              |
 
-An output without a volume control in Roon (fixed volume) shows both channels as undefined.
-One that only steps up and down has no level to show, but takes `INCREASE`/`DECREASE` and mute.
+Fixed-volume outputs show both as undefined. Outputs that can only step up and down don't show a level, but still
+take `INCREASE`/`DECREASE` and mute.
 
 ## Example
+
+The Inbox is the easy way. If you'd rather use text files, copy the ids from the Inbox entries.
+
+`roon.things`:
 
 ```
 Bridge roon:core:home [ uniqueId="<core id>" ] {
@@ -85,6 +95,10 @@ Bridge roon:core:home [ uniqueId="<core id>" ] {
     Thing output bedroom [ outputId="<output id>" ]
 }
 ```
+
+No discovery on your network? Use `Bridge roon:core:home [ host="192.168.1.50" ]` instead.
+
+`roon.items`:
 
 ```
 Player      Bedroom_Control  { channel="roon:zone:home:bedroom:control" }
@@ -94,27 +108,23 @@ Number:Time Bedroom_Position { channel="roon:zone:home:bedroom:position" }
 Dimmer      Bedroom_Volume   { channel="roon:output:home:bedroom:volume" }
 ```
 
-## Compatibility
+## Not there yet
 
-Built against **openHAB 4.3.x** (Java 17 runtime). A 4.3-built JAR does not load on
-openHAB 5.x (different Java baseline and core package versions); 5.x support is planned as a
-parallel build from the same source.
+- Grouping zones and moving playback between them
+- Browsing or searching your library
+- openHAB 5
 
 ## Building
 
-Requires JDK 17 or newer. From the repository root:
+Needs JDK 17 or newer. From the repo root:
 
 ```
 ./mvnw clean install
 ```
 
-The Maven wrapper downloads Maven itself on first use. `.mvn/maven.config` points Maven at
-`.mvn/settings.xml`, which adds openHAB's artifact repository — required because this
-bundle builds standalone, outside the `openhab-addons` reactor. Run Maven from the
-repository root so that relative path resolves.
-
-The result is `target/org.openhab.binding.roon-<version>.jar`.
+Use `mvnw.cmd` on Windows. The JAR lands in `target/`. Run it from the repo root, since that's where Maven picks up
+the settings in `.mvn/` that point it at openHAB's repo.
 
 ## License
 
-This project is licensed under the [Eclipse Public License 2.0](LICENSE).
+[EPL-2.0](LICENSE)
